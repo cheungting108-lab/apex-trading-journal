@@ -110,6 +110,66 @@ window.TJ.App = (function () {
   /* ------------------------------------------------------------------------
      TAB 1: DASHBOARD
      ------------------------------------------------------------------------ */
+  function renderExitSimCard(sim) {
+    const fmt = window.TJ.Analytics.formatMoney;
+    const fmtR = window.TJ.Analytics.formatR;
+    if (!sim || sim.sampleSize === 0) {
+      return `
+        <div class="card mb-20" style="border-color:rgba(168, 85, 247, 0.35);">
+          <div class="card-header">
+            <div>
+              <div class="card-title">🧪 7R vs +3R–5R 出場對照模擬（近 30 筆含 MFE 交易）</div>
+              <div class="card-subtitle">用你自己嘅真實 MFE（最高浮盈 R）數據驗證：+3R/+5R 減倉 15% 定死等 +7R 總淨值更高</div>
+            </div>
+            <span class="badge badge-purple">尚無 MFE 樣本</span>
+          </div>
+          <div class="empty-state" style="padding:18px;">請喺「交易紀錄」點開已平倉交易，填寫 <strong>初始止蝕價</strong> 同 <strong>最高浮盈 MFE (R)</strong>，系統就會自動幫你跑出對照結果！</div>
+        </div>
+      `;
+    }
+
+    const bestStrategy = [
+      { name: '實際表現', r: sim.actualR, usd: sim.actualUsd },
+      { name: '+3R 減倉 15%', r: sim.trim3R, usd: sim.trim3Usd },
+      { name: '+5R 減倉 15%', r: sim.trim5R, usd: sim.trim5Usd },
+      { name: '死等 +7R 減倉 15%', r: sim.trim7R, usd: sim.trim7Usd },
+    ].sort((a, b) => b.r - a.r)[0];
+
+    return `
+      <div class="card mb-20" style="border-color:rgba(168, 85, 247, 0.4);">
+        <div class="card-header">
+          <div>
+            <div class="card-title">🧪 7R vs +3R–5R 出場對照模擬（近 ${sim.sampleSize} 筆含 MFE 交易）</div>
+            <div class="card-subtitle">觸及 +3R：${sim.hit3Count} 筆 · 觸及 +5R：${sim.hit5Count} 筆 · 觸及 +7R：${sim.hit7Count} 筆</div>
+          </div>
+          <span class="badge badge-purple">目前最佳：${esc(bestStrategy.name)} (${fmtR(bestStrategy.r)})</span>
+        </div>
+        <div class="grid-4">
+          <div class="kpi-card" style="background:var(--bg-surface-2);">
+            <div class="kpi-label">實際出場結果</div>
+            <div class="kpi-value mono ${sim.actualR >= 0 ? 'pos' : 'neg'}">${fmtR(sim.actualR)}</div>
+            <div class="kpi-sub mono">${fmt(sim.actualUsd, true)}</div>
+          </div>
+          <div class="kpi-card" style="background:var(--bg-surface-2);${bestStrategy.name === '+3R 減倉 15%' ? 'border-color:var(--green);' : ''}">
+            <div class="kpi-label">模擬：+3R 減倉 15%</div>
+            <div class="kpi-value mono ${sim.trim3R >= 0 ? 'pos' : 'neg'}">${fmtR(sim.trim3R)}</div>
+            <div class="kpi-sub mono">${fmt(sim.trim3Usd, true)}（差值 ${fmtR(sim.trim3R - sim.actualR)}）</div>
+          </div>
+          <div class="kpi-card" style="background:var(--bg-surface-2);${bestStrategy.name === '+5R 減倉 15%' ? 'border-color:var(--green);' : ''}">
+            <div class="kpi-label">模擬：+5R 減倉 15%</div>
+            <div class="kpi-value mono ${sim.trim5R >= 0 ? 'pos' : 'neg'}">${fmtR(sim.trim5R)}</div>
+            <div class="kpi-sub mono">${fmt(sim.trim5Usd, true)}（差值 ${fmtR(sim.trim5R - sim.actualR)}）</div>
+          </div>
+          <div class="kpi-card" style="background:var(--bg-surface-2);${bestStrategy.name === '死等 +7R 減倉 15%' ? 'border-color:var(--green);' : ''}">
+            <div class="kpi-label">模擬：死等 +7R 減 15%</div>
+            <div class="kpi-value mono ${sim.trim7R >= 0 ? 'pos' : 'neg'}">${fmtR(sim.trim7R)}</div>
+            <div class="kpi-sub mono">${fmt(sim.trim7Usd, true)}（差值 ${fmtR(sim.trim7R - sim.actualR)}）</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   function renderDashboard(main) {
     const state = window.TJ.Store.get();
     const trades = getFilteredTrades();
@@ -159,7 +219,36 @@ window.TJ.App = (function () {
       settings: '⚙️ 去系統設定',
     };
 
+    // Risk Guardrails (Anti-December Overtrading & Loss Streak Alert)
+    const guard = window.TJ.Analytics.evaluateRiskGuardrails(state.trades, state.accounts, state.dailyEntries);
+    const guardBannerHtml = `
+      <div class="card mb-16" style="padding:12px 16px;border-color:${guard.alerts.length > 0 ? 'rgba(239, 68, 68, 0.65)' : 'rgba(16, 185, 129, 0.3)'};background:${guard.alerts.length > 0 ? 'rgba(239, 68, 68, 0.08)' : 'var(--bg-surface)'};">
+        <div class="flex-between" style="gap:10px;">
+          <div class="flex-row" style="gap:10px;">
+            <strong style="font-size:13.5px;">🛡️ 紅綠燈風控雷達</strong>
+            <span class="badge badge-neutral mono">本月已開倉：${guard.monthCount} 筆</span>
+            <span class="badge ${guard.currentLossStreak >= 5 ? 'badge-red' : guard.currentLossStreak >= 3 ? 'badge-amber' : 'badge-green'} mono">當前連輸：${guard.currentLossStreak} 筆</span>
+            <span class="badge ${guard.riskViolations.length > 0 ? 'badge-red' : 'badge-green'}">風險違規：${guard.riskViolations.length} 筆</span>
+          </div>
+          <span class="text-muted" style="font-size:11.5px;">紅燈上限 0.25% · 黃燈 0.30% · 綠燈 0.50% · 連輸 5 筆停手</span>
+        </div>
+        ${
+          guard.alerts.length > 0
+            ? `<div class="mt-12" style="display:flex;flex-direction:column;gap:6px;">
+                ${guard.alerts
+                  .map(
+                    (al) =>
+                      `<div style="font-size:13px;font-weight:600;color:${al.level === 'danger' ? '#fca5a5' : '#fcd34d'};">${esc(al.text)}</div>`
+                  )
+                  .join('')}
+              </div>`
+            : ''
+        }
+      </div>
+    `;
+
     main.innerHTML = `
+      ${guardBannerHtml}
       <!-- Daily Trading Workflow SOP Card -->
       <div class="card mb-16" style="border-color:rgba(6, 182, 212, 0.35);">
         <div class="card-header">
@@ -609,15 +698,28 @@ window.TJ.App = (function () {
                             <div class="muted">→ ${t.avgExitPrice ? '$' + t.avgExitPrice : '—'}</div>
                           </td>
                           <td class="mono" style="font-size:12.5px;">
-                            <div class="text-muted">${t.initialStopLoss ? '$' + t.initialStopLoss : '未填止蝕'}</div>
-                            <div class="${rm.rMultiple >= 0 ? 'pos' : 'neg'}" style="font-weight:700;">${window.TJ.Analytics.formatR(rm.rMultiple)}</div>
+                            <div class="text-muted">
+                              ${t.initialStopLoss ? '$' + t.initialStopLoss : '未填止蝕'}
+                              ${
+                                rm.stopPct !== undefined && rm.stopPct !== null
+                                  ? `<span class="badge ${rm.stopPct <= 2.5 && (rm.stopAdrRatio === null || rm.stopAdrRatio <= 0.5) ? 'badge-green' : 'badge-red'}" style="margin-left:4px;">${rm.stopPct}%${rm.stopAdrRatio !== null ? ' / ' + rm.stopAdrRatio + '×ADR' : ''}</span>`
+                                  : ''
+                              }
+                            </div>
+                            <div class="${rm.rMultiple >= 0 ? 'pos' : 'neg'}" style="font-weight:700;">
+                              ${window.TJ.Analytics.formatR(rm.rMultiple)}
+                              ${t.mfeR !== null && t.mfeR !== undefined && t.mfeR !== '' ? `<span class="text-muted" style="font-weight:400;font-size:11px;margin-left:4px;">MFE ${t.mfeR}R</span>` : ''}
+                            </div>
                           </td>
                           <td class="mono">
                             <div class="${t.netPnl >= 0 ? 'pos' : 'neg'}" style="font-weight:700;">${t.status === 'Closed' ? fmt(t.netPnl, true) : '—'}</div>
                             <div class="text-muted" style="font-size:11.5px;">${t.status === 'Closed' ? `${t.returnPct >= 0 ? '+' : ''}${t.returnPct}%` : ''}</div>
                           </td>
-                          <td style="max-width:240px;">
-                            <div style="font-size:12px;font-weight:600;margin-bottom:4px;">${esc(stratMap[t.strategyId] || '—')}</div>
+                          <td style="max-width:260px;">
+                            <div style="font-size:12px;font-weight:600;margin-bottom:4px;">
+                              ${esc(t.entrySetup || stratMap[t.strategyId] || '—')}
+                              ${t.scannerSource ? `<span class="badge badge-cyan" style="margin-left:4px;">📡 ${esc(t.scannerSource)}</span>` : ''}
+                            </div>
                             <div class="flex-row" style="gap:4px;">
                               ${(t.tags || [])
                                 .slice(0, 3)
@@ -792,6 +894,7 @@ window.TJ.App = (function () {
                     <div class="card-subtitle">${esc(d.marketRegime)}</div>
                   </div>
                   <div class="flex-row">
+                    <span class="badge ${d.bedtimeDiscipline === false ? 'badge-red' : 'badge-green'}">${d.bedtimeDiscipline === false ? '⚠️ 未達睡前紀律' : '🌙 睡前紀律 ✓'}</span>
                     <span class="badge ${d.tradedToday ? 'badge-indigo' : 'badge-cyan'}">${d.tradedToday ? '有開倉' : '冇開倉日'}</span>
                     <span class="badge badge-neutral">${esc(d.mood)}</span>
                     <button class="btn btn-ghost btn-xs" data-edit-daily="${esc(d.id)}">編輯</button>
@@ -844,19 +947,31 @@ window.TJ.App = (function () {
       if (ctx.includes('🔴')) return '🔴 紅燈';
       return '未標記燈號';
     });
+    const byStopWidth = window.TJ.Analytics.groupBreakdown(trades, (t) => {
+      const rm = window.TJ.Analytics.getTradeRiskMetrics(t);
+      if (rm.stopPct === undefined || rm.stopPct === null) return '未填止蝕價';
+      if (rm.stopPct <= 2.0) return '≤ 2% 極窄止損單';
+      if (rm.stopPct <= 3.0) return '2%–3% 標準止損單';
+      return '> 3% 闊止損單';
+    });
+    const byEntrySetup = window.TJ.Analytics.groupBreakdown(trades, (t) => t.entrySetup || '未標記進場形態');
+    const byScanner = window.TJ.Analytics.groupBreakdown(trades, (t) => t.scannerSource || '未標記掃描器');
     const byTicker = window.TJ.Analytics.groupBreakdown(trades, (t) => t.symbol);
     const byStrategy = window.TJ.Analytics.groupBreakdown(trades, (t) => t.strategyId || 'Unassigned', (k) => stratMap[k] || '未分類策略');
     const byTag = window.TJ.Analytics.groupBreakdown(trades, (t) => t.tags || []);
+
+    const exitSim = window.TJ.Analytics.simulateExitStrategies(trades, 30);
+    const bedtimeStats = window.TJ.Analytics.computeBedtimeStats(trades, state.dailyEntries);
 
     main.innerHTML = `
       <div class="section-header">
         <div>
           <div class="section-title">數據洞察與表現分析</div>
-          <div class="card-subtitle">深入拆解你嘅期望值、最大回撤、紅黃綠燈勝率、最賺錢美股、最佳交易策略與常見錯誤成本</div>
+          <div class="card-subtitle">深入拆解 7R vs 3–5R 出場模擬、止損寬度紀律、三大進場形態、掃描器勝率、紅黃綠燈表現與睡前紀律</div>
         </div>
       </div>
 
-      <!-- 10 Metric Cards -->
+      <!-- 8 Core Metric Cards -->
       <div class="grid-4 mb-20">
         <div class="kpi-card">
           <div class="kpi-label">淨盈虧</div>
@@ -889,14 +1004,31 @@ window.TJ.App = (function () {
           <div class="kpi-sub">${stats.worstTrade ? `${stats.worstTrade.symbol}（${stats.worstTrade.exitDate}）` : '—'}</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">最常交易股票</div>
-          <div class="kpi-value mono">${stats.mostTraded ? stats.mostTraded.symbol : '—'}</div>
-          <div class="kpi-sub">${stats.mostTraded ? `共 ${stats.mostTraded.count} 筆交易 · 盈虧比 ${stats.payoffRatio}x` : '—'}</div>
+          <div class="kpi-label">🌙 睡前紀律 (11:30 PM)</div>
+          <div class="kpi-value mono ${bedtimeStats.keptPct >= 80 ? 'pos' : 'neg'}">${bedtimeStats.keptPct}%</div>
+          <div class="kpi-sub">達標日 ${fmt(bedtimeStats.keptPnl, true)} · 違規日 ${fmt(bedtimeStats.missedPnl, true)}</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">覆盤紀律完成率</div>
           <div class="kpi-value mono">${stats.reviewedPct}%</div>
           <div class="kpi-sub">已覆盤 ${stats.reviewedCount} / ${stats.totalTrades} 筆</div>
+        </div>
+      </div>
+
+      ${renderExitSimCard(exitSim)}
+
+      <div class="grid-3 mb-16">
+        <div class="card">
+          <div class="card-header"><div class="card-title">📏 止損寬度紀律拆解</div></div>
+          ${window.TJ.Charts.renderHorizontalBars(byStopWidth)}
+        </div>
+        <div class="card">
+          <div class="card-header"><div class="card-title">🎯 三大進場形態拆解</div></div>
+          ${window.TJ.Charts.renderHorizontalBars(byEntrySetup)}
+        </div>
+        <div class="card">
+          <div class="card-header"><div class="card-title">📡 掃描器來源勝率拆解</div></div>
+          ${window.TJ.Charts.renderHorizontalBars(byScanner)}
         </div>
       </div>
 
@@ -912,7 +1044,7 @@ window.TJ.App = (function () {
       </div>
       <div class="grid-2">
         <div class="card">
-          <div class="card-header"><div class="card-title">🎯 按交易策略拆解</div></div>
+          <div class="card-header"><div class="card-title">📘 按交易策略拆解</div></div>
           ${window.TJ.Charts.renderHorizontalBars(byStrategy)}
         </div>
         <div class="card">
@@ -954,7 +1086,11 @@ window.TJ.App = (function () {
                     <button class="btn btn-danger btn-xs" data-del-an="${esc(a.id)}">刪除</button>
                   </div>
                 </div>
-                <div class="mb-16">
+                <div class="flex-row mb-16" style="gap:6px;">
+                  ${a.qqqStatus ? `<span class="badge ${a.qqqStatus.includes('高於') ? 'badge-green' : 'badge-red'}">QQQ：${esc(a.qqqStatus)}</span>` : ''}
+                  ${a.iwmStatus ? `<span class="badge ${a.iwmStatus.includes('高於') ? 'badge-green' : 'badge-red'}">IWM：${esc(a.iwmStatus)}</span>` : ''}
+                  ${a.leadingRatio !== null && a.leadingRatio !== undefined ? `<span class="badge badge-cyan mono">強勢股佔比：${a.leadingRatio}%</span>` : ''}
+                  ${a.asiaSemi ? `<span class="badge badge-neutral">亞盤半導體：${esc(a.asiaSemi)}</span>` : ''}
                   <span class="badge badge-indigo">焦點領漲股：${esc(a.leaders || '—')}</span>
                 </div>
                 <div style="font-size:13.5px;color:var(--text-secondary);white-space:pre-wrap;">${esc(a.content)}</div>
@@ -1132,16 +1268,30 @@ window.TJ.App = (function () {
           </div>
         </div>
       `;
+    } else if (ui.labSubTab === 'simulator') {
+      const sim = window.TJ.Analytics.simulateExitStrategies(getFilteredTrades(), 30);
+      bodyHtml = `
+        ${renderExitSimCard(sim)}
+        <div class="card">
+          <div class="card-title mb-16">📖 點樣用呢個出場模擬器驗證你嘅系統？</div>
+          <ul style="padding-left:18px;font-size:13px;color:var(--text-secondary);line-height:1.8;">
+            <li>喺 <strong>交易紀錄</strong> 每次平倉覆盤時，順手填低該筆交易持倉期間嘅 <strong>最高浮盈 MFE (R)</strong>（例如最高升到 +4.5R 先回落）。</li>
+            <li>系統會自動抽你最近 <strong>30 筆</strong> 有 MFE 同初始止蝕嘅真實交易，並排模擬：<strong>實際出場</strong> vs <strong>+3R 減倉 15%</strong> vs <strong>+5R 減倉 15%</strong> vs <strong>死等 +7R 減倉 15%</strong>。</li>
+            <li>唔使靠感覺估，直接用你自己嘅實盤數據睇邊個分批止盈位置令你總淨值同 R 倍數最高！</li>
+          </ul>
+        </div>
+      `;
     }
 
     main.innerHTML = `
       <div class="section-header">
         <div>
           <div class="section-title">交易實驗室</div>
-          <div class="card-subtitle">已內置 Martin Luk 美股動能／回踩策略、紀律規則、心態原則與標籤，可隨時自訂擴充</div>
+          <div class="card-subtitle">已內置 Martin Luk 美股動能／回踩策略、出場模擬器、紀律規則、心態原則與標籤</div>
         </div>
         <div class="segmented" id="labSubNav">
           <button class="${ui.labSubTab === 'strategies' ? 'active' : ''}" data-sub="strategies">交易策略</button>
+          <button class="${ui.labSubTab === 'simulator' ? 'active' : ''}" data-sub="simulator">🧪 出場模擬 (7R vs 3-5R)</button>
           <button class="${ui.labSubTab === 'rules' ? 'active' : ''}" data-sub="rules">交易規則</button>
           <button class="${ui.labSubTab === 'psychology' ? 'active' : ''}" data-sub="psychology">交易心態</button>
           <button class="${ui.labSubTab === 'tags' ? 'active' : ''}" data-sub="tags">分類標籤</button>
