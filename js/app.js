@@ -401,9 +401,9 @@ window.TJ.App = (function () {
         render();
       };
     });
-    document.querySelectorAll('.rule-item input[type="checkbox"]').forEach((chk) => {
+    document.querySelectorAll('[data-rule-id] input[type="checkbox"]').forEach((chk) => {
       chk.onchange = () => {
-        const rid = chk.closest('.rule-item').getAttribute('data-rule-id');
+        const rid = chk.closest('[data-rule-id]').getAttribute('data-rule-id');
         window.TJ.Store.update((s) => {
           const r = s.rules.find((x) => x.id === rid);
           if (r) r.checked = chk.checked;
