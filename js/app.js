@@ -1314,15 +1314,20 @@ window.TJ.App = (function () {
         }
       });
 
-      // Auto-pull latest cloud data on startup if configured
-      if (window.TJ.CloudSync.isConfigured()) {
+      // Auto-pull latest cloud data on startup and when returning to the tab/PWA
+      const checkCloudUpdates = () => {
+        if (!window.TJ.CloudSync.isConfigured()) return;
         window.TJ.CloudSync.pullFromCloud({ force: false, silent: true }).then((res) => {
           if (res && res.updated) {
             render();
             window.TJ.Modals.toast('☁️ 已自動從雲端同步最新紀錄！');
           }
         });
-      }
+      };
+      checkCloudUpdates();
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') checkCloudUpdates();
+      });
     }
 
     render();
