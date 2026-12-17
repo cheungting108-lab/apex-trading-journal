@@ -110,18 +110,40 @@ window.TJ.Analytics = (function () {
     const reviewedCount = trades.filter((t) => t.reviewed).length;
     const reviewedPct = trades.length > 0 ? (reviewedCount / trades.length) * 100 : 0;
 
-    // Equity curve (chronological closed trades)
+    // Equity curve + Max Drawdown + Win/Loss Streaks (chronological closed trades)
     const chrono = closed.slice().sort((a, b) => (a.exitDate || a.entryDate).localeCompare(b.exitDate || b.entryDate));
     let cumPnl = 0;
     let cumR = 0;
+    let peakPnl = 0;
+    let maxDrawdown = 0;
+    let curWinStreak = 0;
+    let curLossStreak = 0;
+    let maxWinStreak = 0;
+    let maxLossStreak = 0;
+
     const equityCurve = chrono.map((t) => {
-      cumPnl += t.netPnl || 0;
+      const p = t.netPnl || 0;
+      cumPnl += p;
+      if (cumPnl > peakPnl) peakPnl = cumPnl;
+      const dd = peakPnl - cumPnl;
+      if (dd > maxDrawdown) maxDrawdown = dd;
+
+      if (p > 0) {
+        curWinStreak++;
+        curLossStreak = 0;
+        if (curWinStreak > maxWinStreak) maxWinStreak = curWinStreak;
+      } else if (p < 0) {
+        curLossStreak++;
+        curWinStreak = 0;
+        if (curLossStreak > maxLossStreak) maxLossStreak = curLossStreak;
+      }
+
       const r = getTradeRiskMetrics(t).rMultiple || 0;
       cumR += r;
       return {
         date: t.exitDate || t.entryDate,
         symbol: t.symbol,
-        tradePnl: t.netPnl || 0,
+        tradePnl: p,
         cumPnl: Number(cumPnl.toFixed(2)),
         tradeR: r,
         cumR: Number(cumR.toFixed(2)),
@@ -143,6 +165,9 @@ window.TJ.Analytics = (function () {
       payoffRatio: Number(payoffRatio.toFixed(2)),
       profitFactor: Number.isFinite(profitFactor) ? Number(profitFactor.toFixed(2)) : profitFactor,
       expectancy: Number(expectancy.toFixed(2)),
+      maxDrawdown: Number(maxDrawdown.toFixed(2)),
+      maxWinStreak,
+      maxLossStreak,
       totalR: Number(totalR.toFixed(2)),
       avgR: avgR !== null ? Number(avgR.toFixed(2)) : null,
       rSampleCount: rValues.length,
