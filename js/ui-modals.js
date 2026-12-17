@@ -892,12 +892,13 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
   };
 
   /**
-   * Filters out TG-only scanner sections from J.A.R.V.I.S. briefing so APEX
-   * Daily Journal stays clean (keeps Market Health & Execution Discipline).
+   * Filters out greeting + TG-only scanner sections from J.A.R.V.I.S. briefing so APEX
+   * Daily Journal stays clean (keeps Market Health, Focus stocks & Execution Discipline).
    */
   function filterJarvisBriefingForJournal(rawText, marketHealth) {
     const EXCLUDE_HEADING_RE =
-      /強弱板塊集中度|強弱板塊|Top\s*弱勢行業|弱勢行業|弱勢板塊|盤前跳空異動速報|盤前跳空低開|盤前跳空|今晚精選\s*Focus|Focus\s*股|Potent\s*觀察名單|Potent\s*名單/i;
+      /強弱板塊集中度|強弱板塊|Top\s*弱勢行業|弱勢行業|弱勢板塊|盤前跳空異動速報|盤前跳空低開|盤前跳空|Potent\s*觀察名單|Potent\s*名單/i;
+    const GREETING_RE = /^(?:👋|你好|我是\s*Martin\s*Luk|以下為你準備)/i;
     const SECTION_START_RE = /^(?:[🌍🔥⚡🎯⏳🛡️📊📋💡❄️🧭📌🔹🔸]|#{1,3}\s|【)/;
 
     const lines = String(rawText || '').split(/\r?\n/);
@@ -910,6 +911,11 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
         if (!skipping && kept.length > 0 && kept[kept.length - 1] !== '') {
           kept.push('');
         }
+        continue;
+      }
+
+      // Strip J.A.R.V.I.S. greeting / intro line before first section
+      if (kept.length === 0 && (GREETING_RE.test(trimmed) || /交易助理\s*J\.A\.R\.V\.I\.S\.|開市前精算簡報/i.test(trimmed))) {
         continue;
       }
 
@@ -952,7 +958,7 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
       <div class="modal-header">
         <div>
           <div style="font-size:16px;font-weight:700;">🤖 匯入 J.A.R.V.I.S. 盤前簡報（日誌精簡版）</div>
-          <div class="card-subtitle">與 Telegram 分開：匯入時自動過濾板塊集中度、盤前跳空、Focus 與 Potent 名單，只保留大市紅綠燈體檢與執行紀律</div>
+          <div class="card-subtitle">與 Telegram 分開：自動移除開場白、板塊集中度、盤前跳空與 Potent 名單，只保留大市紅綠燈體檢、Focus 焦點股與執行紀律</div>
         </div>
         <button class="btn btn-ghost btn-sm" id="btnCloseModal">✕</button>
       </div>
