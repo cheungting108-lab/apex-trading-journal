@@ -237,7 +237,10 @@ window.TJ.App = (function () {
             <span class="badge ${guard.currentLossStreak >= 5 ? 'badge-red' : guard.currentLossStreak >= 3 ? 'badge-amber' : 'badge-green'} mono">當前連輸：${guard.currentLossStreak} 筆</span>
             <span class="badge ${guard.riskViolations.length > 0 ? 'badge-red' : 'badge-green'}">風險違規：${guard.riskViolations.length} 筆</span>
           </div>
-          <span class="text-muted" style="font-size:11.5px;">紅燈上限 0.25% · 黃燈 0.30% · 綠燈 0.50% · 連輸 5 筆停手</span>
+          <div class="flex-row" style="gap:8px;">
+            <span class="text-muted" style="font-size:11.5px;">紅燈上限 0.25% · 黃燈 0.30% · 綠燈 0.50% · 連輸 5 筆停手</span>
+            <button class="btn ${guard.currentLossStreak >= 5 ? 'btn-danger' : 'btn-ghost'} btn-xs" id="btnOpenCooldownGuide">🛑 連輸停手指引</button>
+          </div>
         </div>
         ${trimTipHtml}
         ${
@@ -445,6 +448,17 @@ window.TJ.App = (function () {
       stats.equityCurve,
       ui.equityMode
     );
+
+    // Bind Cooldown Guide button
+    const btnCooldown = document.getElementById('btnOpenCooldownGuide');
+    if (btnCooldown) {
+      btnCooldown.onclick = () => {
+        window.TJ.Modals.openCooldownGuideModal((targetTab) => {
+          ui.tab = targetTab;
+          render();
+        });
+      };
+    }
 
     // Bind Daily SOP Workflow events
     document.querySelectorAll('#routineStageToggle button').forEach((b) => {
