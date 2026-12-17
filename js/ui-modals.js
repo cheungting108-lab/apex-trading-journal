@@ -1,0 +1,1052 @@
+/* ==========================================================================
+   MODALS & DRAWERS (IBKR CSV Import, Trade Editor, Daily Entry, Analysis)
+   ========================================================================== */
+window.TJ = window.TJ || {};
+
+window.TJ.Modals = (function () {
+  const modalRoot = () => document.getElementById('modalRoot');
+
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function toast(msg, isError = false) {
+    const root = document.getElementById('toastRoot');
+    const el = document.createElement('div');
+    el.className = 'toast' + (isError ? ' error' : '');
+    el.textContent = msg;
+    root.appendChild(el);
+    setTimeout(() => el.remove(), 3400);
+  }
+
+  const MARKET_LIGHTS = [
+    '🟢 綠燈（進攻模式 / 主做強勢回調做多）',
+    '🟡 黃燈（謹慎精選 / 嚴守半倉與高流動性）',
+    '🔴 紅燈（防禦觀望 / 優先反彈做空）',
+  ];
+
+  function buildMarketLightOptions(currentVal, allowEmpty = false) {
+    const opts = [];
+    if (allowEmpty) {
+      opts.push(`<option value="" ${!currentVal ? 'selected' : ''}>— 選擇紅黃綠燈 —</option>`);
+    }
+    const matched = MARKET_LIGHTS.some((x) => x === currentVal);
+    for (const light of MARKET_LIGHTS) {
+      const sel = currentVal === light || (!matched && currentVal && currentVal.startsWith(light.slice(0, 4)));
+      opts.push(`<option value="${esc(light)}" ${sel ? 'selected' : ''}>${esc(light)}</option>`);
+    }
+    if (currentVal && !matched && !MARKET_LIGHTS.some((x) => currentVal.startsWith(x.slice(0, 4)))) {
+      opts.push(`<option value="${esc(currentVal)}" selected>${esc(currentVal)}</option>`);
+    }
+    return opts.join('');
+  }
+
+  function close() {
+    const root = modalRoot();
+    root.classList.add('hidden');
+    root.innerHTML = '';
+  }
+
+  function openHTML(html, wide = false) {
+    const root = modalRoot();
+    root.innerHTML = `<div class="modal-panel ${wide ? 'wide' : ''}">${html}</div>`;
+    root.classList.remove('hidden');
+    root.onclick = (e) => {
+      if (e.target === root) close();
+    };
+  }
+
+  /* ------------------------------------------------------------------------
+     1. IBKR CSV IMPORT MODAL
+     ------------------------------------------------------------------------ */
+  const SAMPLE_IBKR_CSV = `Statement,Header,Field Name,Field Value
+Statement,Data,BrokerName,Interactive Brokers LLC
+Statement,Data,Title,Activity Statement
+Trades,Header,DataDiscriminator,Asset Category,Currency,Symbol,Date/Time,Quantity,T. Price,C. Price,Proceeds,Comm/Fee,Basis,Realized P/L,MTM P/L,Code
+Trades,Data,Order,Stocks,USD,ALAB,"2026-12-02, 09:38:15",120,118.50,122.10,-14220,-1.20,14221.20,0,432,O
+Trades,Data,Order,Stocks,USD,ALAB,"2026-12-02, 10:12:40",60,120.00,122.10,-7200,-1.00,7201.00,0,126,O
+Trades,Data,Order,Stocks,USD,ALAB,"2026-12-04, 11:05:22",-90,129.80,128.90,11682,-1.05,-10711.10,969.85,81,C;P
+Trades,Data,Order,Stocks,USD,ALAB,"2026-12-08, 15:40:10",-90,136.40,136.10,12276,-1.05,-10711.10,1563.85,27,C
+Trades,Data,SubTotal,Stocks,USD,ALAB,,0,,,2538,-4.30,0,2533.70,666,
+Trades,Data,Order,Stocks,USD,CRWD,"2026-12-03, 09:45:00",30,362.00,355.00,-10860,-1.00,10861.00,0,-210,O
+Trades,Data,Order,Stocks,USD,CRWD,"2026-12-03, 14:22:18",-30,353.50,355.00,10605,-1.00,-10861.00,-257.00,-45,C
+Trades,Data,Order,Stocks,USD,META,"2026-12-09, 09:34:50",25,612.40,620.00,-15310,-1.05,15311.05,0,190,O
+Trades,Data,Order,Stocks,USD,META,"2026-12-11, 10:25:10",-10,634.00,631.00,6340,-1.00,-6124.42,214.58,30,C;P
+Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.50,-1.00,-9186.63,449.87,22.50,C`;
+
+  function openIBKRImportModal(onComplete) {
+    const state = window.TJ.Store.get();
+    let parsedResult = null;
+    let newTradesOnly = [];
+    let duplicateCount = 0;
+    let lastCsvText = '';
+    let mergePositions = false; // 預設：原始成交不合併
+
+    const accOptions = state.accounts
+      .map((a) => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.broker)})</option>`)
+      .join('');
+
+    openHTML(
+      `
+      <div class="modal-header">
+        <div>
+          <div style="font-size:16px;font-weight:700;">匯入 Interactive Brokers (IBKR) CSV</div>
+          <div class="card-subtitle">自動識別 Activity Statement &amp; Flex Query (Trades)，預設逐筆保留原始成交（亦可切換合併波段）</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="btnCloseModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="flex-between mb-16">
+          <div class="flex-row" style="gap:12px;">
+            <div class="form-field" style="min-width:220px;">
+              <label>匯入至帳戶</label>
+              <select id="impAccount" class="input">${accOptions}</select>
+            </div>
+            <div class="form-field" style="min-width:230px;">
+              <label>匯入模式</label>
+              <select id="impMode" class="input">
+                <option value="raw" selected>原始成交（不合併，逐筆匯入）</option>
+                <option value="merged">合併成完整波段（自動合併加倉/分批）</option>
+              </select>
+            </div>
+          </div>
+          <div class="flex-row" style="margin-top:18px;">
+            <button class="btn btn-ghost btn-sm" id="btnLoadSampleCSV">試用範例 IB CSV</button>
+            <button class="btn btn-ghost btn-sm" id="btnDownloadSampleCSV">下載範例 CSV</button>
+          </div>
+        </div>
+
+        <div class="dropzone" id="csvDropzone">
+          <div style="font-size:28px;margin-bottom:6px;">📄</div>
+          <div style="font-weight:600;margin-bottom:4px;">拖放 IBKR CSV 檔案到這裡，或點擊選擇檔案</div>
+          <div class="card-subtitle">支援 IBKR Client Portal → Performance &amp; Reports → Statements (Activity CSV) 或 Flex Queries (Trades CSV)</div>
+          <input type="file" id="csvFileInput" accept=".csv,text/csv" style="display:none;" />
+        </div>
+
+        <div id="importPreviewArea" class="mt-16"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" id="btnCancelImport">取消</button>
+        <button class="btn btn-accent" id="btnConfirmImport" disabled>確認匯入交易</button>
+      </div>
+    `,
+      true
+    );
+
+    const dropzone = document.getElementById('csvDropzone');
+    const fileInput = document.getElementById('csvFileInput');
+    const previewArea = document.getElementById('importPreviewArea');
+    const btnConfirm = document.getElementById('btnConfirmImport');
+
+    document.getElementById('btnCloseModal').onclick = close;
+    document.getElementById('btnCancelImport').onclick = close;
+
+    function processCSVText(text) {
+      lastCsvText = text;
+      try {
+        const accountId = document.getElementById('impAccount').value;
+        mergePositions = document.getElementById('impMode').value === 'merged';
+        parsedResult = window.TJ.IBKRParser.parseAndMerge(text, accountId, { mergePositions });
+        const existingFps = new Set(window.TJ.Store.get().trades.map((t) => t.fingerprint));
+
+        newTradesOnly = [];
+        duplicateCount = 0;
+        for (const t of parsedResult.trades) {
+          if (existingFps.has(t.fingerprint)) {
+            duplicateCount++;
+          } else {
+            newTradesOnly.push(t);
+          }
+        }
+
+        const fmt = window.TJ.Analytics.formatMoney;
+        const modeSummary = mergePositions
+          ? `原始成交 ${parsedResult.rawExecutionsCount} 筆 → 合併為 ${parsedResult.trades.length} 筆波段`
+          : `原始成交共 ${parsedResult.rawExecutionsCount} 筆（不合併，逐筆匯入）`;
+
+        previewArea.innerHTML = `
+          <div class="flex-between mb-16">
+            <div class="flex-row">
+              <span class="badge badge-cyan">${esc(parsedResult.format)}</span>
+              <span class="badge badge-indigo">${modeSummary}</span>
+              ${duplicateCount > 0 ? `<span class="badge badge-amber">已自動略過重複 ${duplicateCount} 筆</span>` : ''}
+              ${parsedResult.skippedNonStock > 0 ? `<span class="badge badge-neutral">略過非股票 ${parsedResult.skippedNonStock} 筆</span>` : ''}
+            </div>
+          </div>
+          ${
+            newTradesOnly.length === 0
+              ? `<div class="empty-state" style="padding:24px;">沒有需要匯入的新交易（所有紀錄均已存在）。</div>`
+              : `
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>股票代號</th>
+                    <th>方向 / 狀態</th>
+                    <th>${mergePositions ? '入場 → 出場' : '成交時間'}</th>
+                    <th>${mergePositions ? '股數與分段' : '股數'}</th>
+                    <th>${mergePositions ? '均價買 / 賣' : '成交價'}</th>
+                    <th>手續費</th>
+                    <th>淨盈虧</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${newTradesOnly
+                    .map((t) => {
+                      const legsCount = (t.executions || []).length;
+                      const partialBadge = mergePositions && legsCount > 2 ? `<span class="badge badge-purple">${legsCount} 段成交</span>` : '';
+                      const timeText = mergePositions
+                        ? `${t.entryDate} → ${t.exitDate || '持倉中'} <span class="text-muted">(${t.holdDays}日)</span>`
+                        : esc((t.executions[0] && t.executions[0].dateTime) || t.entryDate);
+                      const priceText = mergePositions
+                        ? `$${t.avgEntryPrice} → ${t.avgExitPrice ? '$' + t.avgExitPrice : '—'}`
+                        : `$${t.avgEntryPrice}`;
+                      const sideLabel = mergePositions
+                        ? t.side === 'Long' ? '做多' : '做空'
+                        : t.side === 'Long' ? '買入' : '賣出';
+                      return `
+                        <tr>
+                          <td class="ticker-cell">${esc(t.symbol)}</td>
+                          <td>
+                            <span class="badge ${t.side === 'Long' ? 'badge-green' : 'badge-red'}">${sideLabel}</span>
+                            <span class="badge ${t.status === 'Closed' ? 'badge-neutral' : 'badge-amber'}">${t.status === 'Closed' ? '已平倉' : '開倉/持倉'}</span>
+                          </td>
+                          <td class="mono" style="font-size:12px;">${timeText}</td>
+                          <td class="mono">${t.shares} ${partialBadge}</td>
+                          <td class="mono">${priceText}</td>
+                          <td class="mono muted">$${t.commission.toFixed(2)}</td>
+                          <td class="mono ${t.netPnl >= 0 ? 'pos' : 'neg'}" style="font-weight:700;">${t.netPnl !== 0 ? fmt(t.netPnl, true) : '—'}</td>
+                        </tr>
+                      `;
+                    })
+                    .join('')}
+                </tbody>
+              </table>
+            </div>
+          `
+          }
+        `;
+        btnConfirm.disabled = newTradesOnly.length === 0;
+        btnConfirm.textContent = `確認匯入 ${newTradesOnly.length} 筆新交易`;
+      } catch (err) {
+        previewArea.innerHTML = `<div class="badge badge-red" style="padding:10px 14px;font-size:13px;">解析失敗：${esc(err.message)}</div>`;
+        btnConfirm.disabled = true;
+      }
+    }
+
+    document.getElementById('impMode').onchange = () => {
+      if (lastCsvText) processCSVText(lastCsvText);
+    };
+
+    dropzone.onclick = () => fileInput.click();
+    dropzone.ondragover = (e) => {
+      e.preventDefault();
+      dropzone.classList.add('dragover');
+    };
+    dropzone.ondragleave = () => dropzone.classList.remove('dragover');
+    dropzone.ondrop = (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('dragover');
+      const file = e.dataTransfer.files[0];
+      if (file) {
+        const reader = new FileReader();
+        reader.onload = () => processCSVText(reader.result);
+        reader.readAsText(file);
+      }
+    };
+    fileInput.onchange = (e) => {
+      const file = e.target.files[0];
+      if (file) {
+        const reader = new FileReader();
+        reader.onload = () => processCSVText(reader.result);
+        reader.readAsText(file);
+      }
+    };
+
+    document.getElementById('btnLoadSampleCSV').onclick = () => processCSVText(SAMPLE_IBKR_CSV);
+    document.getElementById('btnDownloadSampleCSV').onclick = () => {
+      window.TJ.NotionExport.downloadFile('sample-ibkr-activity.csv', SAMPLE_IBKR_CSV, 'text/csv;charset=utf-8');
+      toast('已下載範例 IBKR Activity Statement CSV');
+    };
+
+    btnConfirm.onclick = () => {
+      if (newTradesOnly.length === 0) return;
+      const targetAcc = document.getElementById('impAccount').value;
+      window.TJ.Store.update((s) => {
+        for (const t of newTradesOnly) {
+          t.accountId = targetAcc;
+          s.trades.unshift(t);
+        }
+      });
+      toast(`成功從 IBKR CSV 匯入 ${newTradesOnly.length} 筆美股交易！`);
+      close();
+      if (onComplete) onComplete();
+    };
+  }
+
+  /* ------------------------------------------------------------------------
+     2. ADD / EDIT TRADE MODAL (with Live R-Multiple & Execution Legs)
+     ------------------------------------------------------------------------ */
+  function openTradeModal(tradeId, onComplete) {
+    const state = window.TJ.Store.get();
+    const existing = tradeId ? state.trades.find((t) => t.id === tradeId) : null;
+    const t = existing
+      ? JSON.parse(JSON.stringify(existing))
+      : {
+          id: 'tr_' + Date.now().toString(36),
+          fingerprint: 'MANUAL_' + Date.now(),
+          accountId: state.accounts[0]?.id || 'acc_ibkr_main',
+          symbol: '',
+          side: 'Long',
+          status: 'Closed',
+          entryDate: new Date().toISOString().slice(0, 10),
+          exitDate: new Date().toISOString().slice(0, 10),
+          holdDays: 0,
+          shares: 100,
+          maxShares: 100,
+          avgEntryPrice: '',
+          avgExitPrice: '',
+          initialStopLoss: '',
+          takeProfit: '',
+          grossPnl: 0,
+          commission: 2.0,
+          netPnl: 0,
+          returnPct: 0,
+          strategyId: state.strategies[0]?.id || '',
+          tags: [],
+          marketContext: '🟢 綠燈（進攻模式 / 主做強勢回調做多）',
+          tradingViewUrl: '',
+          screenshot: '',
+          notesBefore: '',
+          notesDuring: '',
+          notesAfter: '',
+          reviewed: false,
+          source: '手動輸入',
+          executions: [],
+        };
+
+    const selectedTags = new Set(t.tags || []);
+
+    openHTML(
+      `
+      <div class="modal-header">
+        <div>
+          <div style="font-size:16px;font-weight:700;">${existing ? `編輯交易 — ${esc(t.symbol)}` : '新增美股交易'}</div>
+          <div class="card-subtitle">輸入 Initial Stop Loss 即時計算 1R 風險金額與 R-Multiple</div>
+        </div>
+        <div class="flex-row">
+          ${existing ? `<button class="btn btn-notion btn-sm" id="btnCopyTradeNotion">複製 Notion Markdown</button>` : ''}
+          <button class="btn btn-ghost btn-sm" id="btnCloseModal">✕</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <!-- Live Risk & R-Multiple Banner -->
+        <div id="liveRiskBanner" class="card mb-16" style="background:var(--bg-surface-2);padding:12px 16px;"></div>
+
+        <div class="form-grid-4 mb-16">
+          <div class="form-field">
+            <label>美股代號（Ticker）</label>
+            <input id="fSymbol" class="input mono" placeholder="例如：NVDA" value="${esc(t.symbol)}" style="text-transform:uppercase;font-weight:700;" />
+          </div>
+          <div class="form-field">
+            <label>交易帳戶</label>
+            <select id="fAccount" class="input">
+              ${state.accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === t.accountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-field">
+            <label>買賣方向</label>
+            <select id="fSide" class="input">
+              <option value="Long" ${t.side === 'Long' ? 'selected' : ''}>做多（Long）</option>
+              <option value="Short" ${t.side === 'Short' ? 'selected' : ''}>做空（Short）</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label>持倉狀態</label>
+            <select id="fStatus" class="input">
+              <option value="Closed" ${t.status === 'Closed' ? 'selected' : ''}>已平倉</option>
+              <option value="Open" ${t.status === 'Open' ? 'selected' : ''}>持倉中</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-grid-4 mb-16">
+          <div class="form-field">
+            <label>入場日期</label>
+            <input id="fEntryDate" type="date" class="input mono" value="${esc(t.entryDate)}" />
+          </div>
+          <div class="form-field">
+            <label>出場日期</label>
+            <input id="fExitDate" type="date" class="input mono" value="${esc(t.exitDate)}" />
+          </div>
+          <div class="form-field">
+            <label>總股數</label>
+            <input id="fShares" type="number" step="any" class="input mono" value="${esc(t.shares)}" />
+          </div>
+          <div class="form-field">
+            <label>手續費 ($)</label>
+            <input id="fComm" type="number" step="any" class="input mono" value="${esc(t.commission)}" />
+          </div>
+        </div>
+
+        <div class="form-grid-4 mb-16">
+          <div class="form-field">
+            <label>平均買入價 ($)</label>
+            <input id="fEntry" type="number" step="any" class="input mono" value="${esc(t.avgEntryPrice)}" />
+          </div>
+          <div class="form-field">
+            <label>平均賣出價 ($)</label>
+            <input id="fExit" type="number" step="any" class="input mono" value="${esc(t.avgExitPrice ?? '')}" />
+          </div>
+          <div class="form-field">
+            <label style="color:var(--amber);">初始止蝕價 ($) ★</label>
+            <input id="fStop" type="number" step="any" class="input mono" placeholder="自動計 R 倍數" value="${esc(t.initialStopLoss ?? '')}" />
+          </div>
+          <div class="form-field">
+            <label>目標止賺價 ($)</label>
+            <input id="fTP" type="number" step="any" class="input mono" placeholder="選填" value="${esc(t.takeProfit ?? '')}" />
+          </div>
+        </div>
+
+        <div class="form-grid mb-16">
+          <div class="form-field">
+            <label>交易策略（Playbook）</label>
+            <select id="fStrategy" class="input">
+              <option value="">— 選擇交易策略 —</option>
+              ${state.strategies.map((s) => `<option value="${esc(s.id)}" ${s.id === t.strategyId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-field">
+            <label>大市環境（紅黃綠燈）</label>
+            <select id="fMarket" class="input">
+              ${buildMarketLightOptions(t.marketContext, true)}
+            </select>
+          </div>
+        </div>
+
+        <!-- Tags Picker -->
+        <div class="form-field mb-16">
+          <label>交易標籤（點擊選取形態 / 執行 / 錯誤標籤）</label>
+          <div id="tagPicker" class="flex-row" style="gap:6px;">
+            ${state.tags
+              .map((tg) => {
+                const active = selectedTags.has(tg.name);
+                return `<span class="tag-pill badge-${tg.color}" data-tag="${esc(tg.name)}" style="opacity:${active ? 1 : 0.42};border-color:${active ? 'currentColor' : 'transparent'};">${active ? '✓ ' : ''}${esc(tg.name)}</span>`;
+              })
+              .join('')}
+          </div>
+        </div>
+
+        <!-- IBKR Execution Legs (if imported or multi-leg) -->
+        ${
+          t.executions && t.executions.length > 0
+            ? `
+          <div class="mb-16">
+            <label style="display:block;font-size:11.5px;font-weight:600;color:var(--text-secondary);margin-bottom:6px;">成交明細（加倉 / 分批止盈記錄）</label>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>成交時間</th><th>操作類型</th><th>股數</th><th>成交價</th><th>手續費</th></tr></thead>
+                <tbody>
+                  ${t.executions
+                    .map(
+                      (l) => `
+                    <tr>
+                      <td class="mono" style="font-size:12px;">${esc(l.dateTime || l.date)}</td>
+                      <td><span class="badge ${String(l.action).includes('平倉') || String(l.action).includes('Exit') ? 'badge-indigo' : 'badge-cyan'}">${esc(l.action)}</span></td>
+                      <td class="mono">${l.quantity}</td>
+                      <td class="mono">$${l.price}</td>
+                      <td class="mono muted">$${l.commission || 0}</td>
+                    </tr>
+                  `
+                    )
+                    .join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `
+            : ''
+        }
+
+        <!-- Chart Link & Screenshot -->
+        <div class="form-grid mb-16">
+          <div class="form-field">
+            <label>TradingView 圖表連結</label>
+            <input id="fTV" class="input" placeholder="https://www.tradingview.com/chart/..." value="${esc(t.tradingViewUrl)}" />
+          </div>
+          <div class="form-field">
+            <label>圖表截圖（上傳保存買賣點）</label>
+            <input id="fShot" type="file" accept="image/*" class="input" style="padding:5px;" />
+          </div>
+        </div>
+        <div id="shotPreviewWrap" class="mb-16">
+          ${t.screenshot ? `<img src="${t.screenshot}" class="screenshot-thumb" alt="圖表截圖" />` : ''}
+        </div>
+
+        <!-- Reflection Notes -->
+        <div class="form-grid-3 mb-16">
+          <div class="form-field">
+            <label>入場前計劃（選股理由與止蝕位）</label>
+            <textarea id="fNotesBefore" class="input" placeholder="點解選呢隻股？相對強度 / 成交量 / 止蝕位置...">${esc(t.notesBefore)}</textarea>
+          </div>
+          <div class="form-field">
+            <label>持倉管理（加倉 / 分批止盈）</label>
+            <textarea id="fNotesDuring" class="input" placeholder="點樣分批減倉同推高移動止賺？">${esc(t.notesDuring)}</textarea>
+          </div>
+          <div class="form-field">
+            <label>平倉後覆盤反思</label>
+            <textarea id="fNotesAfter" class="input" placeholder="今次邊度做得好？下次有咩要改善？">${esc(t.notesAfter)}</textarea>
+          </div>
+        </div>
+
+        <label class="flex-row" style="cursor:pointer;">
+          <input type="checkbox" id="fReviewed" ${t.reviewed ? 'checked' : ''} style="accent-color:var(--green);width:16px;height:16px;" />
+          <span style="font-weight:600;">標記為已完成覆盤</span>
+        </label>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between;">
+        <div>
+          ${existing ? `<button class="btn btn-danger btn-sm" id="btnDeleteTrade">刪除交易</button>` : ''}
+        </div>
+        <div class="flex-row">
+          <button class="btn btn-ghost" id="btnCancelTrade">取消</button>
+          <button class="btn btn-primary" id="btnSaveTrade">儲存交易</button>
+        </div>
+      </div>
+    `,
+      true
+    );
+
+    document.getElementById('btnCloseModal').onclick = close;
+    document.getElementById('btnCancelTrade').onclick = close;
+
+    // Tag toggling
+    document.querySelectorAll('#tagPicker .tag-pill').forEach((el) => {
+      el.onclick = () => {
+        const tagName = el.getAttribute('data-tag');
+        if (selectedTags.has(tagName)) {
+          selectedTags.delete(tagName);
+          el.style.opacity = '0.42';
+          el.style.borderColor = 'transparent';
+          el.textContent = tagName;
+        } else {
+          selectedTags.add(tagName);
+          el.style.opacity = '1';
+          el.style.borderColor = 'currentColor';
+          el.textContent = '✓ ' + tagName;
+        }
+      };
+    });
+
+    // Screenshot upload
+    let screenshotData = t.screenshot || '';
+    document.getElementById('fShot').onchange = (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        screenshotData = reader.result;
+        document.getElementById('shotPreviewWrap').innerHTML = `<img src="${screenshotData}" class="screenshot-thumb" alt="Chart screenshot" />`;
+      };
+      reader.readAsDataURL(file);
+    };
+
+    // Live Risk & P&L calculator
+    function updateLiveBanner() {
+      const side = document.getElementById('fSide').value;
+      const status = document.getElementById('fStatus').value;
+      const shares = parseFloat(document.getElementById('fShares').value) || 0;
+      const entry = parseFloat(document.getElementById('fEntry').value) || 0;
+      const exit = parseFloat(document.getElementById('fExit').value) || 0;
+      const stop = parseFloat(document.getElementById('fStop').value) || 0;
+      const tp = parseFloat(document.getElementById('fTP').value) || 0;
+      const comm = parseFloat(document.getElementById('fComm').value) || 0;
+
+      let gross = 0;
+      if (status === 'Closed' && entry > 0 && exit > 0 && shares > 0) {
+        gross = side === 'Long' ? (exit - entry) * shares : (entry - exit) * shares;
+      }
+      const net = status === 'Closed' ? gross - comm : 0;
+      const retPct = entry > 0 && shares > 0 && status === 'Closed' ? (net / (entry * shares)) * 100 : 0;
+
+      const rm = window.TJ.Analytics.getTradeRiskMetrics({
+        avgEntryPrice: entry,
+        initialStopLoss: stop,
+        takeProfit: tp,
+        maxShares: shares,
+        shares,
+        status,
+        netPnl: net,
+      });
+      const fmt = window.TJ.Analytics.formatMoney;
+
+      document.getElementById('liveRiskBanner').innerHTML = `
+        <div class="flex-between">
+          <div>
+            <span class="kpi-label" style="margin-right:8px;">預估淨盈虧</span>
+            <span class="mono ${net >= 0 ? 'pos' : 'neg'}" style="font-size:17px;font-weight:700;">${fmt(net, true)}</span>
+            <span class="mono muted" style="font-size:12px;margin-left:6px;">(${retPct >= 0 ? '+' : ''}${retPct.toFixed(2)}%)</span>
+          </div>
+          <div class="flex-row" style="gap:18px;">
+            <div><span class="text-muted" style="font-size:11.5px;">1R 風險：</span> <strong class="mono">${rm.initialRisk ? fmt(rm.initialRisk) : '—'}</strong></div>
+            <div><span class="text-muted" style="font-size:11.5px;">計劃盈虧比：</span> <strong class="mono">${rm.plannedRR ? rm.plannedRR + 'R' : '—'}</strong></div>
+            <div><span class="text-muted" style="font-size:11.5px;">實際 R 倍數：</span> <strong class="mono ${rm.rMultiple >= 0 ? 'pos' : 'neg'}" style="font-size:15px;">${window.TJ.Analytics.formatR(rm.rMultiple)}</strong></div>
+          </div>
+        </div>
+      `;
+    }
+
+    ['fSide', 'fStatus', 'fShares', 'fEntry', 'fExit', 'fStop', 'fTP', 'fComm'].forEach((id) => {
+      document.getElementById(id).addEventListener('input', updateLiveBanner);
+      document.getElementById(id).addEventListener('change', updateLiveBanner);
+    });
+    updateLiveBanner();
+
+    if (existing) {
+      document.getElementById('btnCopyTradeNotion').onclick = () => {
+        const md = window.TJ.NotionExport.buildTradeMarkdown(existing);
+        navigator.clipboard.writeText(md).then(() => toast('已複製 Notion Markdown 到剪貼簿！'));
+      };
+      document.getElementById('btnDeleteTrade').onclick = () => {
+        if (!confirm(`確定要刪除 ${existing.symbol} 呢筆交易？`)) return;
+        window.TJ.Store.update((s) => {
+          s.trades = s.trades.filter((x) => x.id !== existing.id);
+        });
+        toast('已刪除交易');
+        close();
+        if (onComplete) onComplete();
+      };
+    }
+
+    document.getElementById('btnSaveTrade').onclick = () => {
+      const symbol = document.getElementById('fSymbol').value.trim().toUpperCase();
+      if (!symbol) {
+        toast('請輸入美股 Ticker 代號（例如 NVDA）', true);
+        return;
+      }
+      const side = document.getElementById('fSide').value;
+      const status = document.getElementById('fStatus').value;
+      const entryDate = document.getElementById('fEntryDate').value;
+      const exitDate = status === 'Closed' ? document.getElementById('fExitDate').value : '';
+      const shares = parseFloat(document.getElementById('fShares').value) || 0;
+      const avgEntryPrice = parseFloat(document.getElementById('fEntry').value) || 0;
+      const avgExitRaw = parseFloat(document.getElementById('fExit').value);
+      const avgExitPrice = Number.isFinite(avgExitRaw) && avgExitRaw > 0 ? avgExitRaw : null;
+      const stopRaw = parseFloat(document.getElementById('fStop').value);
+      const tpRaw = parseFloat(document.getElementById('fTP').value);
+      const commission = parseFloat(document.getElementById('fComm').value) || 0;
+
+      let grossPnl = 0;
+      if (status === 'Closed' && avgEntryPrice > 0 && avgExitPrice > 0) {
+        grossPnl = side === 'Long' ? (avgExitPrice - avgEntryPrice) * shares : (avgEntryPrice - avgExitPrice) * shares;
+      }
+      const netPnl = status === 'Closed' ? grossPnl - commission : 0;
+      const cost = avgEntryPrice * shares;
+      const returnPct = cost > 0 && status === 'Closed' ? (netPnl / cost) * 100 : 0;
+
+      const holdDays =
+        entryDate && (exitDate || status === 'Open')
+          ? Math.max(0, Math.round(((exitDate ? new Date(exitDate).getTime() : Date.now()) - new Date(entryDate).getTime()) / 86400000))
+          : 0;
+
+      const updated = {
+        ...t,
+        symbol,
+        accountId: document.getElementById('fAccount').value,
+        side,
+        status,
+        entryDate,
+        exitDate,
+        holdDays,
+        shares,
+        maxShares: Math.max(shares, t.maxShares || shares),
+        avgEntryPrice,
+        avgExitPrice,
+        initialStopLoss: Number.isFinite(stopRaw) && stopRaw > 0 ? stopRaw : null,
+        takeProfit: Number.isFinite(tpRaw) && tpRaw > 0 ? tpRaw : null,
+        grossPnl: Number(grossPnl.toFixed(2)),
+        commission: Number(commission.toFixed(2)),
+        netPnl: Number(netPnl.toFixed(2)),
+        returnPct: Number(returnPct.toFixed(2)),
+        strategyId: document.getElementById('fStrategy').value,
+        tags: Array.from(selectedTags),
+        marketContext: document.getElementById('fMarket').value.trim(),
+        tradingViewUrl: document.getElementById('fTV').value.trim(),
+        screenshot: screenshotData,
+        notesBefore: document.getElementById('fNotesBefore').value.trim(),
+        notesDuring: document.getElementById('fNotesDuring').value.trim(),
+        notesAfter: document.getElementById('fNotesAfter').value.trim(),
+        reviewed: document.getElementById('fReviewed').checked,
+      };
+
+      window.TJ.Store.update((s) => {
+        if (existing) {
+          const idx = s.trades.findIndex((x) => x.id === existing.id);
+          if (idx !== -1) s.trades[idx] = updated;
+        } else {
+          s.trades.unshift(updated);
+        }
+      });
+      toast(existing ? `已更新 ${symbol} 交易紀錄` : `已新增 ${symbol} 交易紀錄`);
+      close();
+      if (onComplete) onComplete();
+    };
+  }
+
+  /* ------------------------------------------------------------------------
+     3. ADD DAILY JOURNAL ENTRY MODAL
+     ------------------------------------------------------------------------ */
+  function openDailyEntryModal(onComplete) {
+    const today = new Date().toISOString().slice(0, 10);
+    openHTML(`
+      <div class="modal-header">
+        <div>
+          <div style="font-size:16px;font-weight:700;">新增每日交易日誌</div>
+          <div class="card-subtitle">記錄盤前作戰計劃、情緒狀態，就算冇開倉日都要記錄紀律！</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="btnCloseModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid-3 mb-16">
+          <div class="form-field">
+            <label>日期</label>
+            <input id="dDate" type="date" class="input mono" value="${today}" />
+          </div>
+          <div class="form-field">
+            <label>大市環境（紅黃綠燈）</label>
+            <select id="dRegime" class="input">
+              ${buildMarketLightOptions(MARKET_LIGHTS[0], false)}
+            </select>
+          </div>
+          <div class="form-field">
+            <label>心態 / 情緒</label>
+            <input id="dMood" class="input" placeholder="例如：冷靜專注、有耐性、FOMO" value="冷靜專注" />
+          </div>
+        </div>
+        <div class="form-field mb-16">
+          <label>盤前作戰計劃與觀察名單</label>
+          <textarea id="dPlan" class="input" placeholder="今日重點觀察嘅領漲股、風險上限、關鍵價位提醒..."></textarea>
+        </div>
+        <div class="form-field mb-16">
+          <label>盤後覆盤與情緒反思</label>
+          <textarea id="dReview" class="input" placeholder="今日有冇嚴格遵守交易規則？有冇衝動出手或追高？"></textarea>
+        </div>
+        <label class="flex-row" style="cursor:pointer;">
+          <input type="checkbox" id="dTraded" checked style="accent-color:var(--accent);width:15px;height:15px;" />
+          <span>今日有開倉交易（取消勾選代表「冇開倉日」）</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" id="btnCancelDaily">取消</button>
+        <button class="btn btn-primary" id="btnSaveDaily">儲存日誌</button>
+      </div>
+    `);
+
+    document.getElementById('btnCloseModal').onclick = close;
+    document.getElementById('btnCancelDaily').onclick = close;
+    document.getElementById('btnSaveDaily').onclick = () => {
+      window.TJ.Store.update((s) => {
+        s.dailyEntries.unshift({
+          id: 'day_' + Date.now().toString(36),
+          date: document.getElementById('dDate').value || today,
+          marketRegime: document.getElementById('dRegime').value.trim(),
+          mood: document.getElementById('dMood').value.trim(),
+          tradedToday: document.getElementById('dTraded').checked,
+          gamePlan: document.getElementById('dPlan').value.trim(),
+          review: document.getElementById('dReview').value.trim(),
+        });
+      });
+      toast('已儲存每日日誌');
+      close();
+      if (onComplete) onComplete();
+    };
+  }
+
+  /* ------------------------------------------------------------------------
+     4. ADD WEEKLY MARKET ANALYSIS MODAL
+     ------------------------------------------------------------------------ */
+  function openAnalysisModal(onComplete) {
+    const today = new Date().toISOString().slice(0, 10);
+    openHTML(`
+      <div class="modal-header">
+        <div>
+          <div style="font-size:16px;font-weight:700;">新增每週大市 / 覆盤分析</div>
+          <div class="card-subtitle">記錄指數趨勢、強勢板塊與下週焦點領漲股，支援一鍵匯出至 Notion</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="btnCloseModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid mb-16">
+          <div class="form-field">
+            <label>標題</label>
+            <input id="aTitle" class="input" placeholder="例如：每週大市覆盤 — 第 50 週" />
+          </div>
+          <div class="form-field">
+            <label>日期</label>
+            <input id="aDate" type="date" class="input mono" value="${today}" />
+          </div>
+        </div>
+        <div class="form-grid mb-16">
+          <div class="form-field">
+            <label>大市環境（紅黃綠燈）</label>
+            <select id="aBias" class="input">
+              ${buildMarketLightOptions(MARKET_LIGHTS[0], false)}
+            </select>
+          </div>
+          <div class="form-field">
+            <label>焦點領漲股 / 觀察名單</label>
+            <input id="aLeaders" class="input mono" placeholder="NVDA, PLTR, APP, RDDT" />
+          </div>
+        </div>
+        <div class="form-field">
+          <label>每週分析與作戰計劃</label>
+          <textarea id="aContent" class="input" style="min-height:140px;" placeholder="QQQ/SPY 趨勢結構、市場寬度、強勢板塊與本週重點教訓..."></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" id="btnCancelAn">取消</button>
+        <button class="btn btn-primary" id="btnSaveAn">儲存分析</button>
+      </div>
+    `);
+
+    document.getElementById('btnCloseModal').onclick = close;
+    document.getElementById('btnCancelAn').onclick = close;
+    document.getElementById('btnSaveAn').onclick = () => {
+      const title = document.getElementById('aTitle').value.trim() || `Weekly Market Analysis (${today})`;
+      window.TJ.Store.update((s) => {
+        s.analyses.unshift({
+          id: 'an_' + Date.now().toString(36),
+          date: document.getElementById('aDate').value || today,
+          title,
+          marketBias: document.getElementById('aBias').value.trim(),
+          leaders: document.getElementById('aLeaders').value.trim(),
+          content: document.getElementById('aContent').value.trim(),
+        });
+      });
+      toast('已儲存每週市場分析');
+      close();
+      if (onComplete) onComplete();
+    };
+  }
+
+  /* ------------------------------------------------------------------------
+     5. IMPORT J.A.R.V.I.S. v3.1 DAILY BRIEFING JSON MODAL
+     ------------------------------------------------------------------------ */
+  const SAMPLE_JARVIS_JSON = {
+    source: 'JARVIS_v3.1',
+    date: new Date().toISOString().slice(0, 10),
+    date_hkt: new Date().toISOString().slice(0, 10) + ' 21:00 HKT',
+    account_size_usd: 20000,
+    market_health: {
+      light: '🟢 綠燈：【進攻模式 / 主做強勢回調做多】',
+      mode: 'BULLISH',
+      risk_per_trade_pct: 0.5,
+      leading_ratio_pct: 64.2,
+      qqq: { symbol: 'QQQ', close: 522.4, chg_pct: 0.85, ema50: 505.1, above_ema50: true },
+      iwm: { symbol: 'IWM', close: 234.1, chg_pct: 0.62, ema50: 226.8, above_ema50: true },
+    },
+    top_strong_industries: [
+      { industry: 'Semiconductors', count: 14, share_pct: 18.2, avg_1m_pct: 16.4, leader_ticker: 'NVDA' },
+      { industry: 'Packaged Software', count: 11, share_pct: 14.3, avg_1m_pct: 14.1, leader_ticker: 'PLTR' },
+    ],
+    top_weak_industries: [
+      { industry: 'Oil & Gas Production', count: 6, share_pct: 9.1, avg_1m_pct: -8.2, leader_ticker: 'XOM' },
+    ],
+    focus_tickers: ['NVDA', 'PLTR', 'ALAB', 'RDDT'],
+    briefing_text:
+      '🌍 大市紅綠燈體檢\n🟢 綠燈：【進攻模式 / 主做強勢回調做多】\nQQQ 企穩 50 EMA 上方，IWM 同步走強，Leader 領漲比例達 64.2%，單筆風險建議 0.5%。\n\n🎯 今晚精選 Focus 股\n• NVDA（做多｜Semiconductors）：貼近 9 EMA，建議最大止損 2.2%，動態股數 32 股\n• PLTR（做多｜Packaged Software）：縮量回踩 21 EMA，建議最大止損 2.5%，動態股數 58 股\n• ALAB（做多｜Semiconductors）：高相對強度領漲股，建議最大止損 2.5%，動態股數 28 股\n\n🛡️ 今晚執行紀律\n嚴守 0.5% 單筆風險，成交即掛硬止蝕，切忌追高偏離 10 EMA 過遠之延伸股。',
+  };
+
+  function openJarvisImportModal(onComplete) {
+    let parsedData = null;
+
+    openHTML(
+      `
+      <div class="modal-header">
+        <div>
+          <div style="font-size:16px;font-weight:700;">🤖 匯入 J.A.R.V.I.S. 盤前簡報（JSON）</div>
+          <div class="card-subtitle">拖放由 Telegram Bot 傳送嘅 .json 檔案，自動建立當日「每日日誌」（含紅綠燈、強弱板塊、Focus 名單與完整簡報）</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="btnCloseModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="flex-between mb-16">
+          <div class="card-subtitle">支援 J.A.R.V.I.S. v3.1 輸出嘅每日簡報 JSON 檔案</div>
+          <button class="btn btn-ghost btn-sm" id="btnLoadSampleJarvis">試用範例 J.A.R.V.I.S. JSON</button>
+        </div>
+
+        <div class="dropzone" id="jarvisDropzone">
+          <div style="font-size:28px;margin-bottom:6px;">🤖</div>
+          <div style="font-weight:600;margin-bottom:4px;">拖放 J.A.R.V.I.S. 簡報 .json 檔案到這裡，或點擊選擇檔案</div>
+          <div class="card-subtitle">從 Telegram 下載 Bot 每日傳送嘅 jarvis-briefing-YYYY-MM-DD.json 直接拖入</div>
+          <input type="file" id="jarvisFileInput" accept=".json,application/json" style="display:none;" />
+        </div>
+
+        <div id="jarvisPreviewArea" class="mt-16"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" id="btnCancelJarvis">取消</button>
+        <button class="btn btn-primary" id="btnConfirmJarvis" disabled>同步寫入每日日誌</button>
+      </div>
+    `,
+      true
+    );
+
+    const dropzone = document.getElementById('jarvisDropzone');
+    const fileInput = document.getElementById('jarvisFileInput');
+    const previewArea = document.getElementById('jarvisPreviewArea');
+    const btnConfirm = document.getElementById('btnConfirmJarvis');
+
+    document.getElementById('btnCloseModal').onclick = close;
+    document.getElementById('btnCancelJarvis').onclick = close;
+
+    function processJarvisJSON(rawText) {
+      try {
+        let data;
+        if (typeof rawText === 'string') {
+          // Python json.dumps() may emit bare NaN / Infinity from yfinance; sanitize to null for strict JSON.parse
+          const sanitized = rawText
+            .replace(/^\uFEFF/, '')
+            .replace(/:\s*(-?Infinity|NaN)\b/g, ': null')
+            .replace(/([\[,]\s*)(-?Infinity|NaN)\b/g, '$1null');
+          data = JSON.parse(sanitized);
+        } else {
+          data = rawText;
+        }
+        if (!data || (!data.market_health && !data.briefing_text)) {
+          throw new Error('檔案格式不符（搵唔到 market_health 或 briefing_text 欄位）。');
+        }
+        parsedData = data;
+
+        const mh = data.market_health || {};
+        const dateStr = data.date || (data.date_hkt ? String(data.date_hkt).slice(0, 10) : new Date().toISOString().slice(0, 10));
+        const focusList = Array.isArray(data.focus_tickers) ? data.focus_tickers : [];
+        const strongInd = (data.top_strong_industries || []).map((x) => `${x.industry} (${x.leader_ticker})`).join('、');
+        const weakInd = (data.top_weak_industries || []).map((x) => `${x.industry} (${x.leader_ticker})`).join('、');
+
+        previewArea.innerHTML = `
+          <div class="card" style="background:var(--bg-surface-2);">
+            <div class="flex-between mb-16">
+              <div>
+                <div style="font-weight:700;font-size:15px;">${esc(mh.light || 'J.A.R.V.I.S. 盤前簡報')}</div>
+                <div class="card-subtitle mono">日期：${esc(dateStr)} · 領漲股比例：${mh.leading_ratio_pct ?? '—'}% · 單筆建議風險：${mh.risk_per_trade_pct ?? '—'}%</div>
+              </div>
+              <span class="badge badge-indigo">J.A.R.V.I.S. 同步預覽</span>
+            </div>
+            <div class="flex-row mb-16" style="gap:6px;">
+              <span class="text-muted" style="font-size:12px;">🎯 今晚 Focus：</span>
+              ${focusList.length ? focusList.map((tk) => `<span class="badge badge-cyan mono">${esc(tk)}</span>`).join('') : '<span class="text-muted">無</span>'}
+            </div>
+            ${strongInd ? `<div style="font-size:12.5px;margin-bottom:4px;"><span class="pos">🔥 強勢板塊：</span>${esc(strongInd)}</div>` : ''}
+            ${weakInd ? `<div style="font-size:12.5px;margin-bottom:10px;"><span class="neg">❄️ 弱勢板塊：</span>${esc(weakInd)}</div>` : ''}
+            <div style="font-size:12.5px;color:var(--text-secondary);white-space:pre-wrap;max-height:180px;overflow-y:auto;border-top:1px solid var(--border-subtle);padding-top:10px;">${esc(data.briefing_text || '')}</div>
+          </div>
+        `;
+        btnConfirm.disabled = false;
+      } catch (err) {
+        parsedData = null;
+        previewArea.innerHTML = `<div class="badge badge-red" style="padding:10px 14px;font-size:13px;">解析失敗：${esc(err.message)}</div>`;
+        btnConfirm.disabled = true;
+      }
+    }
+
+    dropzone.onclick = () => fileInput.click();
+    dropzone.ondragover = (e) => {
+      e.preventDefault();
+      dropzone.classList.add('dragover');
+    };
+    dropzone.ondragleave = () => dropzone.classList.remove('dragover');
+    dropzone.ondrop = (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('dragover');
+      const file = e.dataTransfer.files[0];
+      if (file) {
+        const reader = new FileReader();
+        reader.onload = () => processJarvisJSON(reader.result);
+        reader.readAsText(file);
+      }
+    };
+    fileInput.onchange = (e) => {
+      const file = e.target.files[0];
+      if (file) {
+        const reader = new FileReader();
+        reader.onload = () => processJarvisJSON(reader.result);
+        reader.readAsText(file);
+      }
+    };
+
+    document.getElementById('btnLoadSampleJarvis').onclick = () => processJarvisJSON(SAMPLE_JARVIS_JSON);
+
+    btnConfirm.onclick = () => {
+      if (!parsedData) return;
+      const mh = parsedData.market_health || {};
+      const dateStr =
+        parsedData.date ||
+        (parsedData.date_hkt ? String(parsedData.date_hkt).slice(0, 10) : new Date().toISOString().slice(0, 10));
+      const focusList = Array.isArray(parsedData.focus_tickers) ? parsedData.focus_tickers : [];
+      const strongInd = (parsedData.top_strong_industries || []).map((x) => `${x.industry}（${x.leader_ticker}）`).join('、');
+      const weakInd = (parsedData.top_weak_industries || []).map((x) => `${x.industry}（${x.leader_ticker}）`).join('、');
+
+      const regimeLine = [
+        mh.light || 'J.A.R.V.I.S. 盤前體檢',
+        mh.leading_ratio_pct !== undefined ? `領漲比 ${mh.leading_ratio_pct}%` : '',
+        mh.risk_per_trade_pct !== undefined ? `單筆風險 ${mh.risk_per_trade_pct}%` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
+      const planParts = [];
+      if (focusList.length) planParts.push(`🎯 Focus 焦點股：${focusList.join(', ')}`);
+      if (strongInd) planParts.push(`🔥 強勢板塊：${strongInd}`);
+      if (weakInd) planParts.push(`❄️ 弱勢板塊：${weakInd}`);
+      if (parsedData.briefing_text) planParts.push(`\n${parsedData.briefing_text}`);
+
+      const newEntry = {
+        id: 'day_jarvis_' + dateStr,
+        date: dateStr,
+        marketRegime: regimeLine,
+        mood: '跟隨系統紀律',
+        tradedToday: true,
+        gamePlan: planParts.join('\n'),
+        review: '（待收市後填寫盤後覆盤與情緒反思）',
+        jarvisMeta: {
+          focusTickers: focusList,
+          mode: mh.mode || '',
+          riskPct: mh.risk_per_trade_pct ?? null,
+        },
+      };
+
+      window.TJ.Store.update((s) => {
+        const idx = s.dailyEntries.findIndex((d) => d.date === dateStr);
+        if (idx !== -1) {
+          // Preserve existing user post-market review if already written
+          const oldReview = s.dailyEntries[idx].review;
+          if (oldReview && !oldReview.startsWith('（待收市後')) {
+            newEntry.review = oldReview;
+          }
+          s.dailyEntries[idx] = { ...s.dailyEntries[idx], ...newEntry };
+        } else {
+          s.dailyEntries.unshift(newEntry);
+        }
+      });
+
+      toast(`已將 ${dateStr} 嘅 J.A.R.V.I.S. 簡報同步至「每日日誌」！`);
+      close();
+      if (onComplete) onComplete();
+    };
+  }
+
+  return {
+    openIBKRImportModal,
+    openTradeModal,
+    openDailyEntryModal,
+    openAnalysisModal,
+    openJarvisImportModal,
+    toast,
+    close,
+  };
+})();
