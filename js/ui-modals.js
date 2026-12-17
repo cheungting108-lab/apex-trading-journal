@@ -898,6 +898,7 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
   function filterJarvisBriefingForJournal(rawText, marketHealth) {
     const EXCLUDE_HEADING_RE =
       /強弱板塊集中度|強弱板塊|Top\s*弱勢行業|弱勢行業|弱勢板塊|盤前跳空異動速報|盤前跳空低開|盤前跳空|Potent\s*觀察名單|Potent\s*名單/i;
+    const FOCUS_HEADING_RE = /今晚精選|Focus\s*股/i;
     const EXCLUDE_SUBBLOCK_RE = /四大指數|標竿體檢/i;
     const EXCLUDE_SINGLE_LINE_RE = /^(?:[-•*]\s*)?(?:領導股佔比|領漲股佔比|領漲股比例|領漲比例)\s*[：:]/i;
     const EXCLUDE_INDEX_BULLET_RE = /^(?:[-•*]\s*)?(?:QQQ|IWM|SK\s*海力士|台積電|000660\.KS|2330\.TW)\b/i;
@@ -908,41 +909,144 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
     const kept = [];
     let skipping = false;
     let skippingSubblock = false;
+    let inFocusSection = false;
+    let focusBuffer = [];
+
+    const flushFocusBuffer = () => {
+      if (focusBuffer.length === 0) return;
+      const items = [];
+      let current = null;
+
+      const parseDir = (txt) => {
+        if (/做空|Short|空單|反彈空/i.test(txt)) return '做空';
+        if (/做多|Long|多單|回調多|防守多/i.test(txt)) return '做多';
+        return '';
+      };
+
+      const DETAIL_SKIP_RE = /^(?:[-•*]\s*)?(?:行業|板塊|流動性|20D\s*ADR|ADR|距\s*9|EMA|均線|建議最大止損|最大止損|止損|止蝕|動態倉位|建議股數|倉位|股數|收報|現價|價格|成交額|市值|Tier\s*[ABC])\b/i;
+      const COMMENT_LABEL_RE = /^(?:[-•*]\s*)?(?:一句點評|點評|簡評|評語|備註|邏輯|理由)\s*[：:]\s*/i;
+      const DIR_LABEL_RE = /^(?:[-•*]\s*)?(?:方向|操作方向|交易方向)\s*[：:]\s*(.+)$/i;
+
+      for (const rawLine of focusBuffer) {
+        const t = rawLine.trim();
+        if (!t) continue;
+
+        // Check if this line starts a new stock item (e.g. "1. NVDA ..." or "• NVDA（做多）..." or "- NVDA: ...")
+        const stockMatch = t.match(/^(?:(?:\d+[.)、]|[-•*])\s*)?\$?([A-Z]{1,5})(?=[\s（(｜|：:，,]|$)(.*)$/);
+        const isMetaBullet = DETAIL_SKIP_RE.test(t) || COMMENT_LABEL_RE.test(t) || DIR_LABEL_RE.test(t);
+
+        if (stockMatch && !isMetaBullet && !/^(?:EMA|ADR|QQQ|IWM|USD|HKT|USIC|TIER)$/i.test(stockMatch[1])) {
+          if (current) items.push(current);
+          const ticker = stockMatch[1];
+          const rest = stockMatch[2] || '';
+          const dir = parseDir(rest);
+          let comment = '';
+          const inlineCommentMatch = rest.match(/(?:一句點評|點評|簡評|評語)\s*[：:]\s*(.+)$/);
+          if (inlineCommentMatch) {
+            comment = inlineCommentMatch[1].trim();
+          } else {
+            // Single-line format like "（做多｜Semiconductors）：貼近 9 EMA..."
+            const colonIdx = Math.max(rest.lastIndexOf('：'), rest.lastIndexOf(':'));
+            if (colonIdx !== -1) {
+              const afterColon = rest.slice(colonIdx + 1).trim();
+              if (afterColon && !/^\d/.test(afterColon) && !/Tier\s*[ABC]/i.test(afterColon)) {
+                comment = afterColon;
+              }
+            }
+          }
+          current = { ticker, dir, comment };
+          continue;
+        }
+
+        if (!current) continue;
+
+        const dirLine = t.match(DIR_LABEL_RE);
+        if (dirLine) {
+          current.dir = parseDir(dirLine[1]) || dirLine[1].trim();
+          continue;
+        }
+
+        if (COMMENT_LABEL_RE.test(t)) {
+          current.comment = t.replace(COMMENT_LABEL_RE, '').trim();
+          continue;
+        }
+
+        if (DETAIL_SKIP_RE.test(t)) {
+          continue;
+        }
+
+        // If line contains inline direction or comment without explicit prefix
+        if (!current.dir && parseDir(t)) {
+          current.dir = parseDir(t);
+        }
+        const inlineComment2 = t.match(/(?:一句點評|點評|簡評|評語)\s*[：:]\s*(.+)$/);
+        if (inlineComment2) {
+          current.comment = inlineComment2[1].trim();
+        }
+      }
+      if (current) items.push(current);
+
+      if (items.length > 0) {
+        for (const it of items) {
+          const dirPart = it.dir ? `（${it.dir}）` : '';
+          const commentPart = it.comment ? `：${it.comment}` : '';
+          kept.push(`• ${it.ticker}${dirPart}${commentPart}`);
+        }
+      } else {
+        // Fallback: keep raw lines if unable to parse stock structure
+        kept.push(...focusBuffer);
+      }
+      focusBuffer = [];
+    };
 
     for (const line of lines) {
       const trimmed = line.trim();
       if (!trimmed) {
         skippingSubblock = false;
-        if (!skipping && kept.length > 0 && kept[kept.length - 1] !== '') {
+        if (!skipping && !inFocusSection && kept.length > 0 && kept[kept.length - 1] !== '') {
           kept.push('');
         }
         continue;
       }
 
       // Strip J.A.R.V.I.S. greeting / intro line before first section
-      if (kept.length === 0 && (GREETING_RE.test(trimmed) || /交易助理\s*J\.A\.R\.V\.I\.S\.|開市前精算簡報/i.test(trimmed))) {
+      if (kept.length === 0 && !inFocusSection && (GREETING_RE.test(trimmed) || /交易助理\s*J\.A\.R\.V\.I\.S\.|開市前精算簡報/i.test(trimmed))) {
         continue;
       }
 
       // Strip standalone excluded lines (領導股佔比)
-      if (EXCLUDE_SINGLE_LINE_RE.test(trimmed)) {
+      if (!inFocusSection && EXCLUDE_SINGLE_LINE_RE.test(trimmed)) {
         continue;
       }
 
       const isSectionHeader = SECTION_START_RE.test(trimmed) || EXCLUDE_HEADING_RE.test(trimmed);
       if (isSectionHeader) {
+        if (inFocusSection) {
+          flushFocusBuffer();
+          inFocusSection = false;
+          if (kept.length > 0 && kept[kept.length - 1] !== '') kept.push('');
+        }
         skippingSubblock = false;
         if (EXCLUDE_HEADING_RE.test(trimmed)) {
           skipping = true;
           continue;
         }
-        // Only exit skipping mode when a genuinely kept section header begins
         if (SECTION_START_RE.test(trimmed)) {
           skipping = false;
+          if (FOCUS_HEADING_RE.test(trimmed)) {
+            kept.push(line);
+            inFocusSection = true;
+            continue;
+          }
         }
       }
 
       if (skipping) continue;
+
+      if (inFocusSection) {
+        focusBuffer.push(line);
+        continue;
+      }
 
       // Strip sub-block like "四大指數 / 標竿體檢：" and its bullet lines
       if (EXCLUDE_SUBBLOCK_RE.test(trimmed)) {
@@ -960,6 +1064,10 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
       }
 
       kept.push(line);
+    }
+
+    if (inFocusSection) {
+      flushFocusBuffer();
     }
 
     const cleaned = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
