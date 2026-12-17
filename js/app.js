@@ -14,11 +14,15 @@ window.TJ.App = (function () {
     labSubTab: 'strategies', // 'strategies' | 'rules' | 'psychology' | 'tags'
     calYear: new Date().getFullYear(),
     calMonth: new Date().getMonth(),
-    // Trade Log filters
+    // Trade Log filters & pagination
     search: '',
+    monthFilter: 'ALL',
     statusFilter: 'ALL',
     strategyFilter: 'ALL',
     reviewedFilter: 'ALL',
+    page: 1,
+    pageSize: 50,
+    selectedIds: new Set(),
   };
 
   function esc(str) {
@@ -446,16 +450,28 @@ window.TJ.App = (function () {
   }
 
   /* ------------------------------------------------------------------------
-     TAB 2: TRADE LOG (Filterable Table + Partial Exits + Notion Export)
+     TAB 2: TRADE LOG (Filterable + Monthly Filter + Pagination + Bulk Actions)
      ------------------------------------------------------------------------ */
   function renderTradeLog(main) {
     const state = window.TJ.Store.get();
     const baseTrades = getFilteredTrades();
     const fmt = window.TJ.Analytics.formatMoney;
 
+    // Available months from trades (YYYY-MM, newest first)
+    const monthsSet = new Set();
+    for (const t of baseTrades) {
+      const ref = t.exitDate || t.entryDate || '';
+      if (ref.length >= 7) monthsSet.add(ref.slice(0, 7));
+    }
+    const availableMonths = Array.from(monthsSet).sort((a, b) => b.localeCompare(a));
+
     const filtered = baseTrades.filter((t) => {
       if (ui.search && !t.symbol.toLowerCase().includes(ui.search.toLowerCase()) && !(t.tags || []).some((x) => x.toLowerCase().includes(ui.search.toLowerCase()))) {
         return false;
+      }
+      if (ui.monthFilter !== 'ALL') {
+        const ref = t.exitDate || t.entryDate || '';
+        if (!ref.startsWith(ui.monthFilter)) return false;
       }
       if (ui.statusFilter !== 'ALL' && t.status !== ui.statusFilter) return false;
       if (ui.strategyFilter !== 'ALL' && t.strategyId !== ui.strategyFilter) return false;
@@ -464,6 +480,13 @@ window.TJ.App = (function () {
       return true;
     });
 
+    const totalPages = ui.pageSize === 0 ? 1 : Math.max(1, Math.ceil(filtered.length / ui.pageSize));
+    if (ui.page > totalPages) ui.page = totalPages;
+    if (ui.page < 1) ui.page = 1;
+    const startIdx = ui.pageSize === 0 ? 0 : (ui.page - 1) * ui.pageSize;
+    const pageTrades = ui.pageSize === 0 ? filtered : filtered.slice(startIdx, startIdx + ui.pageSize);
+    const allOnPageSelected = pageTrades.length > 0 && pageTrades.every((t) => ui.selectedIds.has(t.id));
+
     const stratMap = Object.fromEntries(state.strategies.map((s) => [s.id, s.name]));
     const tagColorMap = Object.fromEntries(state.tags.map((tg) => [tg.name, tg.color]));
 
@@ -471,7 +494,7 @@ window.TJ.App = (function () {
       <div class="section-header">
         <div>
           <div class="section-title">交易紀錄（共 ${filtered.length} 筆）</div>
-          <div class="card-subtitle">支援 IBKR 分批買賣自動合併、R 倍數追蹤與一鍵匯出 Notion CSV</div>
+          <div class="card-subtitle">支援月份快速篩選、分頁瀏覽、批量覆盤設紅黃綠燈與一鍵匯出 Notion CSV</div>
         </div>
         <div class="flex-row">
           <button class="btn btn-notion btn-sm" id="btnExportNotionCSV">匯出 Notion CSV</button>
@@ -481,29 +504,62 @@ window.TJ.App = (function () {
       </div>
 
       <div class="card mb-16" style="padding:12px 16px;">
-        <div class="flex-row" style="gap:10px;">
-          <input id="tlSearch" class="input" style="max-width:220px;" placeholder="搜尋股票代號或標籤..." value="${esc(ui.search)}" />
-          <select id="tlStatus" class="select-pill">
-            <option value="ALL" ${ui.statusFilter === 'ALL' ? 'selected' : ''}>全部狀態</option>
-            <option value="Closed" ${ui.statusFilter === 'Closed' ? 'selected' : ''}>已平倉</option>
-            <option value="Open" ${ui.statusFilter === 'Open' ? 'selected' : ''}>持倉中</option>
-          </select>
-          <select id="tlStrategy" class="select-pill">
-            <option value="ALL">全部策略</option>
-            ${state.strategies.map((s) => `<option value="${esc(s.id)}" ${ui.strategyFilter === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
-          </select>
-          <select id="tlReviewed" class="select-pill">
-            <option value="ALL" ${ui.reviewedFilter === 'ALL' ? 'selected' : ''}>覆盤狀態：全部</option>
-            <option value="YES" ${ui.reviewedFilter === 'YES' ? 'selected' : ''}>已完成覆盤</option>
-            <option value="NO" ${ui.reviewedFilter === 'NO' ? 'selected' : ''}>待覆盤</option>
+        <div class="flex-between" style="gap:10px;">
+          <div class="flex-row" style="gap:8px;">
+            <input id="tlSearch" class="input" style="max-width:190px;" placeholder="搜尋股票代號或標籤..." value="${esc(ui.search)}" />
+            <select id="tlMonth" class="select-pill">
+              <option value="ALL">全部月份</option>
+              ${availableMonths.map((m) => `<option value="${esc(m)}" ${ui.monthFilter === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}
+            </select>
+            <select id="tlStatus" class="select-pill">
+              <option value="ALL" ${ui.statusFilter === 'ALL' ? 'selected' : ''}>全部狀態</option>
+              <option value="Closed" ${ui.statusFilter === 'Closed' ? 'selected' : ''}>已平倉</option>
+              <option value="Open" ${ui.statusFilter === 'Open' ? 'selected' : ''}>持倉中</option>
+            </select>
+            <select id="tlStrategy" class="select-pill">
+              <option value="ALL">全部策略</option>
+              ${state.strategies.map((s) => `<option value="${esc(s.id)}" ${ui.strategyFilter === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
+            </select>
+            <select id="tlReviewed" class="select-pill">
+              <option value="ALL" ${ui.reviewedFilter === 'ALL' ? 'selected' : ''}>覆盤狀態：全部</option>
+              <option value="YES" ${ui.reviewedFilter === 'YES' ? 'selected' : ''}>已完成覆盤</option>
+              <option value="NO" ${ui.reviewedFilter === 'NO' ? 'selected' : ''}>待覆盤</option>
+            </select>
+          </div>
+          <select id="tlPageSize" class="select-pill" title="每頁顯示筆數">
+            <option value="50" ${ui.pageSize === 50 ? 'selected' : ''}>每頁 50 筆</option>
+            <option value="100" ${ui.pageSize === 100 ? 'selected' : ''}>每頁 100 筆</option>
+            <option value="0" ${ui.pageSize === 0 ? 'selected' : ''}>顯示全部</option>
           </select>
         </div>
       </div>
+
+      ${
+        ui.selectedIds.size > 0
+          ? `
+        <div class="card mb-16" style="padding:10px 16px;border-color:rgba(99, 102, 241, 0.5);background:rgba(99, 102, 241, 0.08);">
+          <div class="flex-between">
+            <div style="font-weight:600;font-size:13px;">已勾選 <span class="mono">${ui.selectedIds.size}</span> 筆交易</div>
+            <div class="flex-row" style="gap:6px;">
+              <button class="btn btn-primary btn-xs" id="btnBulkReview">✓ 批量標記已覆盤</button>
+              <button class="btn btn-ghost btn-xs" data-bulk-light="🟢 綠燈（進攻模式 / 主做強勢回調做多）">🟢 設為綠燈</button>
+              <button class="btn btn-ghost btn-xs" data-bulk-light="🟡 黃燈（謹慎精選 / 嚴守半倉與高流動性）">🟡 設為黃燈</button>
+              <button class="btn btn-ghost btn-xs" data-bulk-light="🔴 紅燈（防禦觀望 / 優先反彈做空）">🔴 設為紅燈</button>
+              <button class="btn btn-ghost btn-xs" id="btnBulkClear">取消選取</button>
+            </div>
+          </div>
+        </div>
+      `
+          : ''
+      }
 
       <div class="table-wrap">
         <table class="data-table">
           <thead>
             <tr>
+              <th style="width:34px;text-align:center;">
+                <input type="checkbox" id="chkSelectPage" ${allOnPageSelected ? 'checked' : ''} style="accent-color:var(--accent);cursor:pointer;" title="全選本頁" />
+              </th>
               <th>股票代號</th>
               <th>方向 / 狀態</th>
               <th>日期（持倉）</th>
@@ -517,14 +573,18 @@ window.TJ.App = (function () {
           </thead>
           <tbody>
             ${
-              filtered.length === 0
-                ? `<tr><td colspan="9"><div class="empty-state">搵唔到符合條件嘅交易紀錄。</div></td></tr>`
-                : filtered
+              pageTrades.length === 0
+                ? `<tr><td colspan="10"><div class="empty-state">搵唔到符合條件嘅交易紀錄。</div></td></tr>`
+                : pageTrades
                     .map((t) => {
                       const rm = window.TJ.Analytics.getTradeRiskMetrics(t);
                       const legs = (t.executions || []).length;
+                      const isSel = ui.selectedIds.has(t.id);
                       return `
-                        <tr data-edit-trade="${esc(t.id)}" style="cursor:pointer;">
+                        <tr data-edit-trade="${esc(t.id)}" style="cursor:pointer;${isSel ? 'background:rgba(99,102,241,0.1);' : ''}">
+                          <td style="text-align:center;" data-chk-cell="1">
+                            <input type="checkbox" class="row-select-chk" data-id="${esc(t.id)}" ${isSel ? 'checked' : ''} style="accent-color:var(--accent);cursor:pointer;" />
+                          </td>
                           <td>
                             <div class="ticker-cell">${esc(t.symbol)}</div>
                             <div class="flex-row" style="gap:4px;margin-top:2px;">
@@ -576,6 +636,20 @@ window.TJ.App = (function () {
           </tbody>
         </table>
       </div>
+
+      ${
+        totalPages > 1
+          ? `
+        <div class="flex-between mt-16">
+          <div class="card-subtitle mono">顯示第 ${startIdx + 1}–${Math.min(startIdx + pageTrades.length, filtered.length)} 筆，共 ${filtered.length} 筆（第 ${ui.page} / ${totalPages} 頁）</div>
+          <div class="flex-row">
+            <button class="btn btn-ghost btn-sm" id="btnPrevPage" ${ui.page <= 1 ? 'disabled' : ''}>◀ 上一頁</button>
+            <button class="btn btn-ghost btn-sm" id="btnNextPage" ${ui.page >= totalPages ? 'disabled' : ''}>下一頁 ▶</button>
+          </div>
+        </div>
+      `
+          : ''
+      }
     `;
 
     document.getElementById('btnLogImportIB').onclick = () => window.TJ.Modals.openIBKRImportModal(render);
@@ -588,20 +662,101 @@ window.TJ.App = (function () {
 
     document.getElementById('tlSearch').oninput = (e) => {
       ui.search = e.target.value;
+      ui.page = 1;
+      render();
+    };
+    document.getElementById('tlMonth').onchange = (e) => {
+      ui.monthFilter = e.target.value;
+      ui.page = 1;
       render();
     };
     document.getElementById('tlStatus').onchange = (e) => {
       ui.statusFilter = e.target.value;
+      ui.page = 1;
       render();
     };
     document.getElementById('tlStrategy').onchange = (e) => {
       ui.strategyFilter = e.target.value;
+      ui.page = 1;
       render();
     };
     document.getElementById('tlReviewed').onchange = (e) => {
       ui.reviewedFilter = e.target.value;
+      ui.page = 1;
       render();
     };
+    document.getElementById('tlPageSize').onchange = (e) => {
+      ui.pageSize = parseInt(e.target.value, 10) || 0;
+      ui.page = 1;
+      render();
+    };
+
+    // Pagination buttons
+    const btnPrev = document.getElementById('btnPrevPage');
+    const btnNext = document.getElementById('btnNextPage');
+    if (btnPrev) btnPrev.onclick = () => { ui.page = Math.max(1, ui.page - 1); render(); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+    if (btnNext) btnNext.onclick = () => { ui.page = Math.min(totalPages, ui.page + 1); render(); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+
+    // Checkbox & Bulk Actions
+    const chkAll = document.getElementById('chkSelectPage');
+    if (chkAll) {
+      chkAll.onchange = () => {
+        for (const t of pageTrades) {
+          if (chkAll.checked) ui.selectedIds.add(t.id);
+          else ui.selectedIds.delete(t.id);
+        }
+        render();
+      };
+    }
+    document.querySelectorAll('.row-select-chk').forEach((chk) => {
+      chk.onclick = (e) => e.stopPropagation();
+      chk.onchange = () => {
+        const id = chk.getAttribute('data-id');
+        if (chk.checked) ui.selectedIds.add(id);
+        else ui.selectedIds.delete(id);
+        render();
+      };
+    });
+    document.querySelectorAll('[data-chk-cell]').forEach((td) => {
+      td.onclick = (e) => e.stopPropagation();
+    });
+
+    const btnBulkReview = document.getElementById('btnBulkReview');
+    if (btnBulkReview) {
+      btnBulkReview.onclick = () => {
+        const count = ui.selectedIds.size;
+        window.TJ.Store.update((s) => {
+          s.trades.forEach((tr) => {
+            if (ui.selectedIds.has(tr.id)) tr.reviewed = true;
+          });
+        });
+        ui.selectedIds.clear();
+        window.TJ.Modals.toast(`已將 ${count} 筆交易批量標記為「已覆盤」`);
+        render();
+      };
+    }
+    document.querySelectorAll('[data-bulk-light]').forEach((btn) => {
+      btn.onclick = () => {
+        const light = btn.getAttribute('data-bulk-light');
+        const count = ui.selectedIds.size;
+        window.TJ.Store.update((s) => {
+          s.trades.forEach((tr) => {
+            if (ui.selectedIds.has(tr.id)) tr.marketContext = light;
+          });
+        });
+        ui.selectedIds.clear();
+        window.TJ.Modals.toast(`已將 ${count} 筆交易設為 ${light.slice(0, 4)}`);
+        render();
+      };
+    });
+    const btnBulkClear = document.getElementById('btnBulkClear');
+    if (btnBulkClear) {
+      btnBulkClear.onclick = () => {
+        ui.selectedIds.clear();
+        render();
+      };
+    }
+
     document.querySelectorAll('[data-edit-trade]').forEach((tr) => {
       tr.onclick = () => window.TJ.Modals.openTradeModal(tr.getAttribute('data-edit-trade'), render);
     });
@@ -682,6 +837,13 @@ window.TJ.App = (function () {
     const fmt = window.TJ.Analytics.formatMoney;
     const stratMap = Object.fromEntries(state.strategies.map((s) => [s.id, s.name]));
 
+    const byLight = window.TJ.Analytics.groupBreakdown(trades, (t) => {
+      const ctx = t.marketContext || '';
+      if (ctx.includes('🟢')) return '🟢 綠燈';
+      if (ctx.includes('🟡')) return '🟡 黃燈';
+      if (ctx.includes('🔴')) return '🔴 紅燈';
+      return '未標記燈號';
+    });
     const byTicker = window.TJ.Analytics.groupBreakdown(trades, (t) => t.symbol);
     const byStrategy = window.TJ.Analytics.groupBreakdown(trades, (t) => t.strategyId || 'Unassigned', (k) => stratMap[k] || '未分類策略');
     const byTag = window.TJ.Analytics.groupBreakdown(trades, (t) => t.tags || []);
@@ -690,11 +852,11 @@ window.TJ.App = (function () {
       <div class="section-header">
         <div>
           <div class="section-title">數據洞察與表現分析</div>
-          <div class="card-subtitle">深入拆解你嘅期望值、R 倍數、最賺錢美股、最佳交易策略同埋常見錯誤成本</div>
+          <div class="card-subtitle">深入拆解你嘅期望值、最大回撤、紅黃綠燈勝率、最賺錢美股、最佳交易策略與常見錯誤成本</div>
         </div>
       </div>
 
-      <!-- 8 Metric Cards -->
+      <!-- 10 Metric Cards -->
       <div class="grid-4 mb-20">
         <div class="kpi-card">
           <div class="kpi-label">淨盈虧</div>
@@ -707,14 +869,14 @@ window.TJ.App = (function () {
           <div class="kpi-sub">${stats.winnersCount} 贏 / ${stats.losersCount} 輸 · 獲利因子：${Number.isFinite(stats.profitFactor) ? stats.profitFactor : '∞'}</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">平均 R 倍數 / 盈虧比</div>
-          <div class="kpi-value mono ${stats.avgR >= 0 ? 'pos' : 'neg'}">${window.TJ.Analytics.formatR(stats.avgR)}</div>
-          <div class="kpi-sub">平均盈虧比：${stats.payoffRatio} 倍</div>
+          <div class="kpi-label">最大回撤 (Max DD)</div>
+          <div class="kpi-value mono neg">${stats.maxDrawdown > 0 ? fmt(-stats.maxDrawdown) : '$0.00'}</div>
+          <div class="kpi-sub">最長連勝 ${stats.maxWinStreak} · 最長連輸 ${stats.maxLossStreak}</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">單筆期望值</div>
+          <div class="kpi-label">單筆期望值 / R 倍數</div>
           <div class="kpi-value mono ${stats.expectancy >= 0 ? 'pos' : 'neg'}">${fmt(stats.expectancy, true)}</div>
-          <div class="kpi-sub">累計 R 倍數：${window.TJ.Analytics.formatR(stats.totalR)}</div>
+          <div class="kpi-sub">平均 R：${window.TJ.Analytics.formatR(stats.avgR)} · 累計 ${window.TJ.Analytics.formatR(stats.totalR)}</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">最佳單筆交易</div>
@@ -729,7 +891,7 @@ window.TJ.App = (function () {
         <div class="kpi-card">
           <div class="kpi-label">最常交易股票</div>
           <div class="kpi-value mono">${stats.mostTraded ? stats.mostTraded.symbol : '—'}</div>
-          <div class="kpi-sub">${stats.mostTraded ? `共 ${stats.mostTraded.count} 筆交易` : '—'}</div>
+          <div class="kpi-sub">${stats.mostTraded ? `共 ${stats.mostTraded.count} 筆交易 · 盈虧比 ${stats.payoffRatio}x` : '—'}</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">覆盤紀律完成率</div>
@@ -738,17 +900,23 @@ window.TJ.App = (function () {
         </div>
       </div>
 
-      <div class="grid-3">
+      <div class="grid-2 mb-16">
         <div class="card">
-          <div class="card-header"><div class="card-title">按股票代號拆解</div></div>
-          ${window.TJ.Charts.renderHorizontalBars(byTicker)}
+          <div class="card-header"><div class="card-title">🚦 按大市紅黃綠燈拆解</div></div>
+          ${window.TJ.Charts.renderHorizontalBars(byLight)}
         </div>
         <div class="card">
-          <div class="card-header"><div class="card-title">按交易策略拆解</div></div>
+          <div class="card-header"><div class="card-title">📈 按股票代號拆解</div></div>
+          ${window.TJ.Charts.renderHorizontalBars(byTicker)}
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><div class="card-title">🎯 按交易策略拆解</div></div>
           ${window.TJ.Charts.renderHorizontalBars(byStrategy)}
         </div>
         <div class="card">
-          <div class="card-header"><div class="card-title">按標籤拆解（形態與錯誤）</div></div>
+          <div class="card-header"><div class="card-title">🏷️ 按標籤拆解（形態與錯誤）</div></div>
           ${window.TJ.Charts.renderHorizontalBars(byTag)}
         </div>
       </div>
