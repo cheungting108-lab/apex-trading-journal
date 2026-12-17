@@ -609,6 +609,7 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
       const tp = parseFloat(document.getElementById('fTP').value) || 0;
       const comm = parseFloat(document.getElementById('fComm').value) || 0;
       const adr20 = parseFloat(document.getElementById('fAdr20').value) || 0;
+      const mktVal = document.getElementById('fMarket').value || '';
 
       let gross = 0;
       if (status === 'Closed' && entry > 0 && exit > 0 && shares > 0) {
@@ -639,6 +640,27 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
             : `<span class="badge badge-red">⚠️ 止損過闊</span>`;
       }
 
+      // Dynamic Trim Guidance based on Traffic Light + exact target price range
+      const isGreen = mktVal.includes('🟢');
+      const isYellowOrRed = mktVal.includes('🟡') || mktVal.includes('🔴');
+      let trimHintHtml = '';
+      if (isGreen || isYellowOrRed) {
+        const lowR = isGreen ? 5 : 3;
+        const highR = isGreen ? 7 : 4;
+        let priceHint = '';
+        if (rm.riskPerShare && rm.riskPerShare > 0 && entry > 0) {
+          const dirMul = side === 'Short' ? -1 : 1;
+          const pLow = (entry + dirMul * rm.riskPerShare * lowR).toFixed(2);
+          const pHigh = (entry + dirMul * rm.riskPerShare * highR).toFixed(2);
+          priceHint = `（參考價位：<strong class="mono">$${pLow} – $${pHigh}</strong>）`;
+        }
+        trimHintHtml = isGreen
+          ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border-subtle);font-size:12px;color:#6ee7b7;">🎯 減倉提示：🟢 綠燈強市（龍頭股順風）可將初步止盈拉去 <strong>+5R 至 +7R</strong>，等盈利空間真正拉開 ${priceHint}</div>`
+          : `<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border-subtle);font-size:12px;color:#fcd34d;">🎯 減倉提示：🟡 黃燈／🔴 紅燈震盪市縮返去 <strong>+3R 至 +4R</strong> 先鎖定少少利潤同推保本 ${priceHint}</div>`;
+      } else {
+        trimHintHtml = `<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border-subtle);font-size:12px;color:var(--text-secondary);">🎯 減倉提示：🟢 綠燈強市初步止盈拉去 <strong>+5R–+7R</strong>；🟡 黃燈／🔴 紅燈震盪市縮至 <strong>+3R–+4R</strong> 先鎖利潤同保本</div>`;
+      }
+
       document.getElementById('liveRiskBanner').innerHTML = `
         <div class="flex-between" style="gap:10px;">
           <div>
@@ -653,10 +675,11 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
             <div><span class="text-muted" style="font-size:11.5px;">實際 R：</span> <strong class="mono ${rm.rMultiple >= 0 ? 'pos' : 'neg'}" style="font-size:15px;">${window.TJ.Analytics.formatR(rm.rMultiple)}</strong></div>
           </div>
         </div>
+        ${trimHintHtml}
       `;
     }
 
-    ['fSide', 'fStatus', 'fShares', 'fEntry', 'fExit', 'fStop', 'fTP', 'fComm', 'fAdr20'].forEach((id) => {
+    ['fSide', 'fStatus', 'fShares', 'fEntry', 'fExit', 'fStop', 'fTP', 'fComm', 'fAdr20', 'fMarket'].forEach((id) => {
       document.getElementById(id).addEventListener('input', updateLiveBanner);
       document.getElementById(id).addEventListener('change', updateLiveBanner);
     });
