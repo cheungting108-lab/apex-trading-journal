@@ -36,6 +36,209 @@ window.TJ.Analytics = (function () {
       initialRisk: Number(initialRisk.toFixed(2)),
       rMultiple,
       plannedRR,
+      stopPct: Number(((riskPerShare / entry) * 100).toFixed(2)),
+      stopAdrRatio:
+        Number.isFinite(parseFloat(trade.adr20Pct)) && parseFloat(trade.adr20Pct) > 0
+          ? Number((((riskPerShare / entry) * 100) / parseFloat(trade.adr20Pct)).toFixed(2))
+          : null,
+    };
+  }
+
+  /**
+   * Simulates +3R (15% trim), +5R (15% trim), and +7R (15% trim) vs Actual
+   * across the latest N closed trades that have both R-Multiple and MFE (R).
+   */
+  function simulateExitStrategies(trades, limit = 30) {
+    const eligible = trades
+      .filter((t) => {
+        if (t.status !== 'Closed') return false;
+        const rm = getTradeRiskMetrics(t);
+        const mfe = parseFloat(t.mfeR);
+        return rm.rMultiple !== null && Number.isFinite(mfe) && mfe >= 0;
+      })
+      .sort((a, b) => (b.exitDate || b.entryDate).localeCompare(a.exitDate || a.entryDate))
+      .slice(0, limit);
+
+    let actualR = 0;
+    let trim3R = 0;
+    let trim5R = 0;
+    let trim7R = 0;
+    let actualUsd = 0;
+    let trim3Usd = 0;
+    let trim5Usd = 0;
+    let trim7Usd = 0;
+    let hit3Count = 0;
+    let hit5Count = 0;
+    let hit7Count = 0;
+
+    for (const t of eligible) {
+      const rm = getTradeRiskMetrics(t);
+      const r = rm.rMultiple;
+      const mfe = parseFloat(t.mfeR);
+      const oneR = rm.initialRisk || 0;
+
+      const s3 = mfe >= 3 ? 0.15 * 3 + 0.85 * r : r;
+      const s5 = mfe >= 5 ? 0.15 * 5 + 0.85 * r : r;
+      const s7 = mfe >= 7 ? 0.15 * 7 + 0.85 * r : r;
+
+      if (mfe >= 3) hit3Count++;
+      if (mfe >= 5) hit5Count++;
+      if (mfe >= 7) hit7Count++;
+
+      actualR += r;
+      trim3R += s3;
+      trim5R += s5;
+      trim7R += s7;
+
+      actualUsd += r * oneR;
+      trim3Usd += s3 * oneR;
+      trim5Usd += s5 * oneR;
+      trim7Usd += s7 * oneR;
+    }
+
+    return {
+      sampleSize: eligible.length,
+      hit3Count,
+      hit5Count,
+      hit7Count,
+      actualR: Number(actualR.toFixed(2)),
+      trim3R: Number(trim3R.toFixed(2)),
+      trim5R: Number(trim5R.toFixed(2)),
+      trim7R: Number(trim7R.toFixed(2)),
+      actualUsd: Number(actualUsd.toFixed(2)),
+      trim3Usd: Number(trim3Usd.toFixed(2)),
+      trim5Usd: Number(trim5Usd.toFixed(2)),
+      trim7Usd: Number(trim7Usd.toFixed(2)),
+    };
+  }
+
+  /**
+   * Evaluates overtrading & risk guardrails for Dashboard warning banner:
+   * - Monthly trade count (anti-December chop overtrading)
+   * - Current consecutive losing streak (>= 5 triggers stop warning)
+   * - Per-trade risk % violations vs market traffic light (Green 0.50%, Yellow 0.30%, Red 0.25%)
+   */
+  function evaluateRiskGuardrails(allTrades, accounts, dailyEntries) {
+    const now = new Date();
+    const thisMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+
+    const monthTrades = allTrades.filter((t) => (t.entryDate || t.exitDate || '').startsWith(thisMonth));
+    const totalStarting = (accounts || []).reduce((s, a) => s + (parseFloat(a.startingBalance) || 0), 0);
+    const totalClosedPnl = allTrades
+      .filter((t) => t.status === 'Closed')
+      .reduce((s, t) => s + (t.netPnl || 0), 0);
+    const currentEquity = Math.max(1000, totalStarting + totalClosedPnl);
+
+    // Current latest market light from newest Daily Entry
+    const sortedDaily = (dailyEntries || []).slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    const latestRegime = (sortedDaily[0] && sortedDaily[0].marketRegime) || '';
+    const currentLight = latestRegime.includes('🔴')
+      ? 'RED'
+      : latestRegime.includes('🟡')
+      ? 'YELLOW'
+      : latestRegime.includes('🟢')
+      ? 'GREEN'
+      : 'UNKNOWN';
+
+    // Consecutive losing streak at the very end of closed trades
+    const closedNewest = allTrades
+      .filter((t) => t.status === 'Closed' && t.netPnl !== 0)
+      .sort((a, b) => {
+        const dA = a.exitDate || a.entryDate || '';
+        const dB = b.exitDate || b.entryDate || '';
+        if (dB !== dA) return dB.localeCompare(dA);
+        return String(b.id || '').localeCompare(String(a.id || ''));
+      });
+    let currentLossStreak = 0;
+    for (const t of closedNewest) {
+      if (t.netPnl < 0) currentLossStreak++;
+      else break;
+    }
+
+    // Check risk % violations this month
+    const capForLight = (ctx) => {
+      if (ctx.includes('🔴')) return 0.25;
+      if (ctx.includes('🟡')) return 0.30;
+      if (ctx.includes('🟢')) return 0.50;
+      return currentLight === 'RED' ? 0.25 : currentLight === 'YELLOW' ? 0.30 : 0.50;
+    };
+
+    const riskViolations = [];
+    for (const t of monthTrades) {
+      const rm = getTradeRiskMetrics(t);
+      if (rm.initialRisk && rm.initialRisk > 0) {
+        const riskPct = Number(((rm.initialRisk / currentEquity) * 100).toFixed(2));
+        const cap = capForLight(t.marketContext || '');
+        if (riskPct > cap + 0.02) {
+          riskViolations.push({ symbol: t.symbol, date: t.entryDate, riskPct, cap });
+        }
+      }
+    }
+
+    const alerts = [];
+    if (currentLossStreak >= 5) {
+      alerts.push({
+        level: 'danger',
+        text: `🛑 連續 ${currentLossStreak} 筆止損警報！立即停手冷靜，嚴防震盪市不斷多空反手「千刀萬剮」！`,
+      });
+    }
+    if (riskViolations.length > 0) {
+      const sample = riskViolations.slice(0, 3).map((v) => `${v.symbol}(${v.riskPct}% > ${v.cap}%)`).join('、');
+      alerts.push({
+        level: 'danger',
+        text: `⚠️ 本月有 ${riskViolations.length} 筆交易超出紅黃綠燈單筆風險上限：${sample}`,
+      });
+    }
+    if ((currentLight === 'RED' || currentLight === 'YELLOW') && monthTrades.length >= 25) {
+      alerts.push({
+        level: 'warn',
+        text: `🟡 震盪／紅黃燈市況下本月已開倉 ${monthTrades.length} 筆，請警惕過度交易（防範 12 月連環細止損耗損本金）！`,
+      });
+    } else if (monthTrades.length >= 45) {
+      alerts.push({
+        level: 'warn',
+        text: `⚠️ 本月開倉已達 ${monthTrades.length} 筆，請檢查是否夾雜「非計畫爛單 / 情緒單」。`,
+      });
+    }
+
+    return {
+      monthCount: monthTrades.length,
+      currentLossStreak,
+      currentLight,
+      riskViolations,
+      alerts,
+    };
+  }
+
+  /**
+   * Computes Bedtime Discipline (11:30 PM OCO / hard stop) correlation with daily P&L.
+   */
+  function computeBedtimeStats(trades, dailyEntries) {
+    const entries = dailyEntries || [];
+    const total = entries.length;
+    const kept = entries.filter((d) => d.bedtimeDiscipline === true);
+    const missed = entries.filter((d) => d.bedtimeDiscipline === false);
+
+    const pnlByDate = {};
+    for (const t of trades) {
+      if (t.status !== 'Closed') continue;
+      const d = t.exitDate || t.entryDate;
+      if (!d) continue;
+      pnlByDate[d] = (pnlByDate[d] || 0) + (t.netPnl || 0);
+    }
+
+    const keptPnl = kept.reduce((s, d) => s + (pnlByDate[d.date] || 0), 0);
+    const missedPnl = missed.reduce((s, d) => s + (pnlByDate[d.date] || 0), 0);
+    const trackedCount = kept.length + missed.length;
+
+    return {
+      total,
+      trackedCount,
+      keptCount: kept.length,
+      missedCount: missed.length,
+      keptPct: trackedCount > 0 ? Math.round((kept.length / trackedCount) * 100) : 0,
+      keptPnl: Number(keptPnl.toFixed(2)),
+      missedPnl: Number(missedPnl.toFixed(2)),
     };
   }
 
@@ -241,6 +444,9 @@ window.TJ.Analytics = (function () {
 
   return {
     getTradeRiskMetrics,
+    simulateExitStrategies,
+    evaluateRiskGuardrails,
+    computeBedtimeStats,
     filterTrades,
     computeSummary,
     groupBreakdown,
