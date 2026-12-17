@@ -538,6 +538,7 @@ window.TJ.App = (function () {
                   <div class="flex-row">
                     <span class="badge ${d.tradedToday ? 'badge-indigo' : 'badge-cyan'}">${d.tradedToday ? '有開倉' : '冇開倉日'}</span>
                     <span class="badge badge-neutral">${esc(d.mood)}</span>
+                    <button class="btn btn-ghost btn-xs" data-edit-daily="${esc(d.id)}">編輯</button>
                     <button class="btn btn-ghost btn-xs" data-del-daily="${esc(d.id)}">✕</button>
                   </div>
                 </div>
@@ -556,8 +557,11 @@ window.TJ.App = (function () {
         }
       </div>
     `;
-    document.getElementById('btnNewDaily').onclick = () => window.TJ.Modals.openDailyEntryModal(render);
+    document.getElementById('btnNewDaily').onclick = () => window.TJ.Modals.openDailyEntryModal(null, render);
     document.getElementById('btnDailyImportJarvis').onclick = () => window.TJ.Modals.openJarvisImportModal(render);
+    document.querySelectorAll('[data-edit-daily]').forEach((b) => {
+      b.onclick = () => window.TJ.Modals.openDailyEntryModal(b.getAttribute('data-edit-daily'), render);
+    });
     document.querySelectorAll('[data-del-daily]').forEach((b) => {
       b.onclick = () => {
         const id = b.getAttribute('data-del-daily');
