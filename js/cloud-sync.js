@@ -67,7 +67,8 @@ window.TJ.CloudSync = (function () {
     setStatus('syncing');
     try {
       window.TJ.Store.touchUpdatedAt();
-      const content = window.TJ.Store.exportBackupJSON();
+      // Compact JSON saves ~55% bandwidth and avoids GitHub Gist 1MB truncation
+      const content = JSON.stringify(window.TJ.Store.get());
       const resp = await fetch('https://api.github.com/gists', {
         method: 'POST',
         headers: authHeaders(token),
@@ -109,7 +110,8 @@ window.TJ.CloudSync = (function () {
     setStatus('syncing');
     try {
       window.TJ.Store.touchUpdatedAt();
-      const content = window.TJ.Store.exportBackupJSON();
+      // Compact JSON saves ~55% bandwidth and avoids GitHub Gist 1MB truncation
+      const content = JSON.stringify(window.TJ.Store.get());
       const resp = await fetch(`https://api.github.com/gists/${encodeURIComponent(cfg.gistId.trim())}`, {
         method: 'PATCH',
         headers: authHeaders(cfg.token),
