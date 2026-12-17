@@ -1367,12 +1367,82 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
     };
   }
 
+  /* ------------------------------------------------------------------------
+     6. 5-LOSS COOL-DOWN PROTOCOL MODAL (連輸 5 筆停手冷靜期指引)
+     ------------------------------------------------------------------------ */
+  function openCooldownGuideModal(onJump) {
+    openHTML(
+      `
+      <div class="modal-header" style="border-bottom-color:rgba(239,68,68,0.35);">
+        <div>
+          <div style="font-size:16px;font-weight:700;color:#fca5a5;">🛑 連輸 5 筆停手冷靜期 SOP（防範震盪市千刀萬剮）</div>
+          <div class="card-subtitle">停手唔係放棄，而係保護本金、等賺錢效應回歸嘅必勝紀律</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="btnCloseModal">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">
+        <div class="card" style="background:var(--bg-surface-2);padding:14px 16px;">
+          <div style="font-weight:700;margin-bottom:6px;color:#f87171;">1️⃣ 頭 24–48 小時：強制停開新倉＋解剖近 5 筆止損單</div>
+          <ul style="padding-left:18px;font-size:13px;color:var(--text-secondary);line-height:1.7;">
+            <li><strong>情況 A｜大市問題（外因）</strong>：處於 🟡 黃燈／🔴 紅燈，突破股全部「一日遊」即插水 → 唔係你錯，係市況唔俾錢，<strong>坐穩現金唔好同個市鬥氣</strong>。</li>
+            <li><strong>情況 B｜執行問題（內因）</strong>：夾雜「非計畫爛單 / 情緒單」、止損過闊（> 2.5% 或 > 0.5×ADR）或追高 → 寫低最大壞習慣，規定復出後<strong>只准做最拿手嘅 1 個形態</strong>。</li>
+          </ul>
+        </div>
+
+        <div class="card" style="background:var(--bg-surface-2);padding:14px 16px;">
+          <div style="font-weight:700;margin-bottom:6px;color:#fcd34d;">2️⃣ 停手期間：零風險觀察（保持手感但唔蝕錢）</div>
+          <ul style="padding-left:18px;font-size:13px;color:var(--text-secondary);line-height:1.7;">
+            <li>每日照睇 <strong>J.A.R.V.I.S. 紅綠燈</strong>（留意 QQQ / IWM 50 EMA 與強勢股佔比有冇轉強）。</li>
+            <li>每日喺 APEX <strong>每日日誌</strong> 打卡 <strong>「冇開倉日」</strong>，鍛鍊用忍手保護本金嘅肌肉。</li>
+            <li>每晚揀 2–3 隻 Focus 股<strong>「齋睇唔買」</strong>，觀察突破後有冇持續跟進買盤（Follow-through）。</li>
+          </ul>
+        </div>
+
+        <div class="card" style="background:var(--bg-surface-2);padding:14px 16px;">
+          <div style="font-weight:700;margin-bottom:6px;color:#6ee7b7;">3️⃣ 解禁復出條件：Progressive Exposure 漸進式試水溫</div>
+          <ul style="padding-left:18px;font-size:13px;color:var(--text-secondary);line-height:1.7;">
+            <li>等到觀察名單開始出現<strong>企得穩嘅真突破</strong>＋自己心態完全冷靜。</li>
+            <li>復出頭 2–3 筆將單筆風險<strong>減半（0.20%–0.25%）</strong>做探路單；只有當探路單有浮盈緩衝（Profit Cushion）並推到保本位，先逐步加返去正常注碼！</li>
+          </ul>
+        </div>
+
+        <div class="card" style="background:var(--bg-surface-2);padding:14px 16px;">
+          <div style="font-weight:700;margin-bottom:6px;color:#93c5fd;">4️⃣ 抽離螢幕，重設生活節奏</div>
+          <div style="font-size:13px;color:var(--text-secondary);line-height:1.7;">
+            趁停手幾日嚴守 <strong>11:30 PM 準時瞓覺</strong>，並重溫數據洞察入面你過去最賺錢嘅 A+ Setup 截圖，記返起真正好機會應有嘅樣貌。
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between;">
+        <div class="flex-row">
+          <button class="btn btn-ghost btn-sm" id="btnCoolGoLog">📝 去解剖近 5 筆交易</button>
+          <button class="btn btn-ghost btn-sm" id="btnCoolGoDaily">📓 打卡「冇開倉日」</button>
+        </div>
+        <button class="btn btn-primary btn-sm" id="btnCoolOk">明白，嚴守紀律</button>
+      </div>
+    `,
+      false
+    );
+
+    document.getElementById('btnCloseModal').onclick = close;
+    document.getElementById('btnCoolOk').onclick = close;
+    document.getElementById('btnCoolGoLog').onclick = () => {
+      close();
+      if (onJump) onJump('tradelog');
+    };
+    document.getElementById('btnCoolGoDaily').onclick = () => {
+      close();
+      if (onJump) onJump('daily');
+    };
+  }
+
   return {
     openIBKRImportModal,
     openTradeModal,
     openDailyEntryModal,
     openAnalysisModal,
     openJarvisImportModal,
+    openCooldownGuideModal,
     toast,
     close,
   };
