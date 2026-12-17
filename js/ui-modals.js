@@ -898,16 +898,21 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
   function filterJarvisBriefingForJournal(rawText, marketHealth) {
     const EXCLUDE_HEADING_RE =
       /強弱板塊集中度|強弱板塊|Top\s*弱勢行業|弱勢行業|弱勢板塊|盤前跳空異動速報|盤前跳空低開|盤前跳空|Potent\s*觀察名單|Potent\s*名單/i;
+    const EXCLUDE_SUBBLOCK_RE = /四大指數|標竿體檢/i;
+    const EXCLUDE_SINGLE_LINE_RE = /^(?:[-•*]\s*)?(?:領導股佔比|領漲股佔比|領漲股比例|領漲比例)\s*[：:]/i;
+    const EXCLUDE_INDEX_BULLET_RE = /^(?:[-•*]\s*)?(?:QQQ|IWM|SK\s*海力士|台積電|000660\.KS|2330\.TW)\b/i;
     const GREETING_RE = /^(?:👋|你好|我是\s*Martin\s*Luk|以下為你準備)/i;
     const SECTION_START_RE = /^(?:[🌍🔥⚡🎯⏳🛡️📊📋💡❄️🧭📌🔹🔸]|#{1,3}\s|【)/;
 
     const lines = String(rawText || '').split(/\r?\n/);
     const kept = [];
     let skipping = false;
+    let skippingSubblock = false;
 
     for (const line of lines) {
       const trimmed = line.trim();
       if (!trimmed) {
+        skippingSubblock = false;
         if (!skipping && kept.length > 0 && kept[kept.length - 1] !== '') {
           kept.push('');
         }
@@ -919,8 +924,14 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
         continue;
       }
 
+      // Strip standalone excluded lines (領導股佔比)
+      if (EXCLUDE_SINGLE_LINE_RE.test(trimmed)) {
+        continue;
+      }
+
       const isSectionHeader = SECTION_START_RE.test(trimmed) || EXCLUDE_HEADING_RE.test(trimmed);
       if (isSectionHeader) {
+        skippingSubblock = false;
         if (EXCLUDE_HEADING_RE.test(trimmed)) {
           skipping = true;
           continue;
@@ -931,9 +942,24 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
         }
       }
 
-      if (!skipping) {
-        kept.push(line);
+      if (skipping) continue;
+
+      // Strip sub-block like "四大指數 / 標竿體檢：" and its bullet lines
+      if (EXCLUDE_SUBBLOCK_RE.test(trimmed)) {
+        skippingSubblock = true;
+        continue;
       }
+      if (skippingSubblock) {
+        if (/^[-•*]\s/.test(trimmed) || EXCLUDE_INDEX_BULLET_RE.test(trimmed)) {
+          continue;
+        }
+        skippingSubblock = false;
+      }
+      if (EXCLUDE_INDEX_BULLET_RE.test(trimmed)) {
+        continue;
+      }
+
+      kept.push(line);
     }
 
     const cleaned = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
