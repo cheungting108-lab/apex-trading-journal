@@ -66,6 +66,7 @@ window.TJ.CloudSync = (function () {
     }
     setStatus('syncing');
     try {
+      window.TJ.Store.touchUpdatedAt();
       const content = window.TJ.Store.exportBackupJSON();
       const resp = await fetch('https://api.github.com/gists', {
         method: 'POST',
@@ -107,6 +108,7 @@ window.TJ.CloudSync = (function () {
     }
     setStatus('syncing');
     try {
+      window.TJ.Store.touchUpdatedAt();
       const content = window.TJ.Store.exportBackupJSON();
       const resp = await fetch(`https://api.github.com/gists/${encodeURIComponent(cfg.gistId.trim())}`, {
         method: 'PATCH',
@@ -144,7 +146,8 @@ window.TJ.CloudSync = (function () {
     }
     setStatus('syncing');
     try {
-      const resp = await fetch(`https://api.github.com/gists/${encodeURIComponent(cfg.gistId.trim())}`, {
+      const url = `https://api.github.com/gists/${encodeURIComponent(cfg.gistId.trim())}?t=${Date.now()}`;
+      const resp = await fetch(url, {
         method: 'GET',
         headers: authHeaders(cfg.token),
         cache: 'no-store',
@@ -161,17 +164,22 @@ window.TJ.CloudSync = (function () {
 
       let rawContent = fileObj.content;
       if (fileObj.truncated && fileObj.raw_url) {
-        const rawResp = await fetch(fileObj.raw_url, { cache: 'no-store' });
+        const rawResp = await fetch(`${fileObj.raw_url}?t=${Date.now()}`, { cache: 'no-store' });
         rawContent = await rawResp.text();
       }
 
       const cloudState = JSON.parse(rawContent);
       const localState = window.TJ.Store.get();
-      const cloudTs = cloudState.updatedAt ? new Date(cloudState.updatedAt).getTime() : 0;
+      const cloudJsonTs = cloudState.updatedAt ? new Date(cloudState.updatedAt).getTime() : 0;
+      const gistTs = gist.updated_at ? new Date(gist.updated_at).getTime() : 0;
+      const cloudTs = Math.max(cloudJsonTs, gistTs);
       const localTs = localState.updatedAt ? new Date(localState.updatedAt).getTime() : 0;
 
       if (force || cloudTs > localTs) {
         window.TJ.Store.importBackupJSON(rawContent, { fromCloud: true });
+        if (cloudTs > 0) {
+          window.TJ.Store.touchUpdatedAt(new Date(cloudTs).toISOString());
+        }
         cfg.lastSyncedAt = new Date().toISOString();
         saveConfig(cfg);
         setStatus('synced');
