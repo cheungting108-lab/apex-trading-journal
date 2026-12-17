@@ -29,6 +29,20 @@ window.TJ.Modals = (function () {
     '🔴 紅燈（防禦觀望 / 優先反彈做空）',
   ];
 
+  const ENTRY_SETUPS = [
+    '9/21 EMA 回調',
+    'AVWAP 多重共振',
+    'Inside Day 跳空',
+    '非計畫爛單 / 情緒單',
+  ];
+
+  const SCANNER_SOURCES = [
+    'Premarket',
+    'Potent',
+    'Leader',
+    '其他 / 手動觀察',
+  ];
+
   function buildMarketLightOptions(currentVal, allowEmpty = false) {
     const opts = [];
     if (allowEmpty) {
@@ -312,6 +326,10 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
           avgExitPrice: '',
           initialStopLoss: '',
           takeProfit: '',
+          mfeR: '',
+          adr20Pct: '',
+          entrySetup: '',
+          scannerSource: '',
           grossPnl: 0,
           commission: 2.0,
           netPnl: 0,
@@ -409,6 +427,31 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
           <div class="form-field">
             <label>目標止賺價 ($)</label>
             <input id="fTP" type="number" step="any" class="input mono" placeholder="選填" value="${esc(t.takeProfit ?? '')}" />
+          </div>
+        </div>
+
+        <div class="form-grid-4 mb-16">
+          <div class="form-field">
+            <label>最高浮盈 MFE (R)</label>
+            <input id="fMfeR" type="number" step="0.1" class="input mono" placeholder="例：4.5（供 7R vs 3-5R 模擬）" value="${esc(t.mfeR ?? '')}" />
+          </div>
+          <div class="form-field">
+            <label>20D ADR (%)</label>
+            <input id="fAdr20" type="number" step="0.1" class="input mono" placeholder="例：4.8（自動檢核止損寬度）" value="${esc(t.adr20Pct ?? '')}" />
+          </div>
+          <div class="form-field">
+            <label>進場形態（Martin 3 大形態）</label>
+            <select id="fEntrySetup" class="input">
+              <option value="">— 選擇進場形態 —</option>
+              ${ENTRY_SETUPS.map((x) => `<option value="${esc(x)}" ${t.entrySetup === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-field">
+            <label>掃描器來源</label>
+            <select id="fScannerSource" class="input">
+              <option value="">— 選擇掃描器 —</option>
+              ${SCANNER_SOURCES.map((x) => `<option value="${esc(x)}" ${t.scannerSource === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}
+            </select>
           </div>
         </div>
 
@@ -565,6 +608,7 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
       const stop = parseFloat(document.getElementById('fStop').value) || 0;
       const tp = parseFloat(document.getElementById('fTP').value) || 0;
       const comm = parseFloat(document.getElementById('fComm').value) || 0;
+      const adr20 = parseFloat(document.getElementById('fAdr20').value) || 0;
 
       let gross = 0;
       if (status === 'Closed' && entry > 0 && exit > 0 && shares > 0) {
@@ -577,6 +621,7 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
         avgEntryPrice: entry,
         initialStopLoss: stop,
         takeProfit: tp,
+        adr20Pct: adr20,
         maxShares: shares,
         shares,
         status,
@@ -584,23 +629,34 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
       });
       const fmt = window.TJ.Analytics.formatMoney;
 
+      let stopBadge = '';
+      if (rm.stopPct !== undefined && rm.stopPct !== null) {
+        const pctOk = rm.stopPct <= 2.5;
+        const adrOk = rm.stopAdrRatio === null ? true : rm.stopAdrRatio <= 0.5;
+        stopBadge =
+          pctOk && adrOk
+            ? `<span class="badge badge-green">✅ 極窄止損合格</span>`
+            : `<span class="badge badge-red">⚠️ 止損過闊</span>`;
+      }
+
       document.getElementById('liveRiskBanner').innerHTML = `
-        <div class="flex-between">
+        <div class="flex-between" style="gap:10px;">
           <div>
             <span class="kpi-label" style="margin-right:8px;">預估淨盈虧</span>
             <span class="mono ${net >= 0 ? 'pos' : 'neg'}" style="font-size:17px;font-weight:700;">${fmt(net, true)}</span>
             <span class="mono muted" style="font-size:12px;margin-left:6px;">(${retPct >= 0 ? '+' : ''}${retPct.toFixed(2)}%)</span>
           </div>
-          <div class="flex-row" style="gap:18px;">
+          <div class="flex-row" style="gap:14px;">
             <div><span class="text-muted" style="font-size:11.5px;">1R 風險：</span> <strong class="mono">${rm.initialRisk ? fmt(rm.initialRisk) : '—'}</strong></div>
-            <div><span class="text-muted" style="font-size:11.5px;">計劃盈虧比：</span> <strong class="mono">${rm.plannedRR ? rm.plannedRR + 'R' : '—'}</strong></div>
-            <div><span class="text-muted" style="font-size:11.5px;">實際 R 倍數：</span> <strong class="mono ${rm.rMultiple >= 0 ? 'pos' : 'neg'}" style="font-size:15px;">${window.TJ.Analytics.formatR(rm.rMultiple)}</strong></div>
+            <div><span class="text-muted" style="font-size:11.5px;">止損幅：</span> <strong class="mono">${rm.stopPct !== undefined ? rm.stopPct + '%' : '—'}</strong>${rm.stopAdrRatio !== null ? ` <span class="text-muted mono" style="font-size:11px;">(${rm.stopAdrRatio}×ADR)</span>` : ''}</div>
+            ${stopBadge}
+            <div><span class="text-muted" style="font-size:11.5px;">實際 R：</span> <strong class="mono ${rm.rMultiple >= 0 ? 'pos' : 'neg'}" style="font-size:15px;">${window.TJ.Analytics.formatR(rm.rMultiple)}</strong></div>
           </div>
         </div>
       `;
     }
 
-    ['fSide', 'fStatus', 'fShares', 'fEntry', 'fExit', 'fStop', 'fTP', 'fComm'].forEach((id) => {
+    ['fSide', 'fStatus', 'fShares', 'fEntry', 'fExit', 'fStop', 'fTP', 'fComm', 'fAdr20'].forEach((id) => {
       document.getElementById(id).addEventListener('input', updateLiveBanner);
       document.getElementById(id).addEventListener('change', updateLiveBanner);
     });
@@ -638,6 +694,8 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
       const avgExitPrice = Number.isFinite(avgExitRaw) && avgExitRaw > 0 ? avgExitRaw : null;
       const stopRaw = parseFloat(document.getElementById('fStop').value);
       const tpRaw = parseFloat(document.getElementById('fTP').value);
+      const mfeRaw = parseFloat(document.getElementById('fMfeR').value);
+      const adrRaw = parseFloat(document.getElementById('fAdr20').value);
       const commission = parseFloat(document.getElementById('fComm').value) || 0;
 
       let grossPnl = 0;
@@ -668,6 +726,10 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
         avgExitPrice,
         initialStopLoss: Number.isFinite(stopRaw) && stopRaw > 0 ? stopRaw : null,
         takeProfit: Number.isFinite(tpRaw) && tpRaw > 0 ? tpRaw : null,
+        mfeR: Number.isFinite(mfeRaw) && mfeRaw >= 0 ? mfeRaw : null,
+        adr20Pct: Number.isFinite(adrRaw) && adrRaw > 0 ? adrRaw : null,
+        entrySetup: document.getElementById('fEntrySetup').value,
+        scannerSource: document.getElementById('fScannerSource').value,
         grossPnl: Number(grossPnl.toFixed(2)),
         commission: Number(commission.toFixed(2)),
         netPnl: Number(netPnl.toFixed(2)),
@@ -721,6 +783,7 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
           marketRegime: MARKET_LIGHTS[0],
           mood: '冷靜專注',
           tradedToday: true,
+          bedtimeDiscipline: true,
           gamePlan: '',
           review: '',
         };
@@ -758,10 +821,16 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
           <label>盤後覆盤與情緒反思</label>
           <textarea id="dReview" class="input" style="min-height:110px;" placeholder="今日有冇嚴格遵守交易規則？有冇衝動出手或追高？">${esc(d.review)}</textarea>
         </div>
-        <label class="flex-row" style="cursor:pointer;">
-          <input type="checkbox" id="dTraded" ${d.tradedToday ? 'checked' : ''} style="accent-color:var(--accent);width:15px;height:15px;" />
-          <span>今日有開倉交易（取消勾選代表「冇開倉日」）</span>
-        </label>
+        <div class="flex-row" style="gap:20px;flex-wrap:wrap;">
+          <label class="flex-row" style="cursor:pointer;">
+            <input type="checkbox" id="dTraded" ${d.tradedToday ? 'checked' : ''} style="accent-color:var(--accent);width:15px;height:15px;" />
+            <span>今日有開倉交易（取消勾選代表「冇開倉日」）</span>
+          </label>
+          <label class="flex-row" style="cursor:pointer;">
+            <input type="checkbox" id="dBedtime" ${d.bedtimeDiscipline !== false ? 'checked' : ''} style="accent-color:var(--green);width:15px;height:15px;" />
+            <span style="color:var(--green);font-weight:600;">🌙 睡前紀律：已於 11:30 PM 前掛好 OCO / 硬性止損單並準時離場</span>
+          </label>
+        </div>
       </div>
       <div class="modal-footer">
         <button class="btn btn-ghost" id="btnCancelDaily">取消</button>
@@ -778,6 +847,7 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
         marketRegime: document.getElementById('dRegime').value.trim(),
         mood: document.getElementById('dMood').value.trim(),
         tradedToday: document.getElementById('dTraded').checked,
+        bedtimeDiscipline: document.getElementById('dBedtime').checked,
         gamePlan: document.getElementById('dPlan').value.trim(),
         review: document.getElementById('dReview').value.trim(),
       };
@@ -832,6 +902,30 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
             <input id="aLeaders" class="input mono" placeholder="NVDA, PLTR, APP, RDDT" />
           </div>
         </div>
+        <div class="form-grid-4 mb-16">
+          <div class="form-field">
+            <label>QQQ vs 50 EMA</label>
+            <select id="aQqq" class="input">
+              <option value="高於 50 EMA">🟢 高於 50 EMA</option>
+              <option value="低於 50 EMA">🔴 低於 50 EMA</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label>IWM vs 50 EMA</label>
+            <select id="aIwm" class="input">
+              <option value="高於 50 EMA">🟢 高於 50 EMA</option>
+              <option value="低於 50 EMA">🔴 低於 50 EMA</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label>強勢股佔比 Leading %</label>
+            <input id="aLeading" type="number" step="0.1" class="input mono" placeholder="例：62.5" />
+          </div>
+          <div class="form-field">
+            <label>亞盤半導體 (海力士/台積電)</label>
+            <input id="aAsiaSemi" class="input" placeholder="例：雙雙企穩 50 EMA" value="雙雙企穩 50 EMA" />
+          </div>
+        </div>
         <div class="form-field">
           <label>每週分析與作戰計劃</label>
           <textarea id="aContent" class="input" style="min-height:140px;" placeholder="QQQ/SPY 趨勢結構、市場寬度、強勢板塊與本週重點教訓..."></textarea>
@@ -853,6 +947,10 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
           date: document.getElementById('aDate').value || today,
           title,
           marketBias: document.getElementById('aBias').value.trim(),
+          qqqStatus: document.getElementById('aQqq').value,
+          iwmStatus: document.getElementById('aIwm').value,
+          leadingRatio: parseFloat(document.getElementById('aLeading').value) || null,
+          asiaSemi: document.getElementById('aAsiaSemi').value.trim(),
           leaders: document.getElementById('aLeaders').value.trim(),
           content: document.getElementById('aContent').value.trim(),
         });
