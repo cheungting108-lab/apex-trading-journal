@@ -15,6 +15,7 @@ window.TJ.Store = (function () {
 
     return {
       version: 1,
+      updatedAt: '',
       settings: {
         defaultRiskPct: 0.75,
         currency: 'USD',
@@ -605,7 +606,20 @@ window.TJ.Store = (function () {
     return state;
   }
 
+  function touchUpdatedAt(isoStr) {
+    state.updatedAt = isoStr || new Date().toISOString();
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (e) {
+      console.error('Failed to save timestamp:', e);
+    }
+    return state.updatedAt;
+  }
+
   function exportBackupJSON() {
+    if (!state.updatedAt) {
+      touchUpdatedAt();
+    }
     return JSON.stringify(state, null, 2);
   }
 
@@ -613,6 +627,7 @@ window.TJ.Store = (function () {
     get,
     update,
     save,
+    touchUpdatedAt,
     resetToDemo,
     clearAllTrades,
     importBackupJSON,
