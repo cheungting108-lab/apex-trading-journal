@@ -314,6 +314,27 @@ window.TJ.Store = (function () {
         { id: 'g_3', title: '交易覆盤紀律', metric: 'reviewedPct', target: 100, unit: '%' },
         { id: 'g_4', title: '勝率穩定度', metric: 'winRate', target: 50, unit: '%' },
       ],
+      routine: {
+        date: today,
+        steps: [
+          // 盤前 (Pre-market)
+          { id: 'sop_pre1', stage: 'pre', text: '睇 Telegram J.A.R.V.I.S. 今日紅黃綠燈同建議單筆風險 %，將 Focus 名單貼入 TradingView', checked: false, action: '' },
+          { id: 'sop_pre2', stage: 'pre', text: '下載 Telegram 嘅 jarvis-briefing.json 並匯入 APEX 生成今日「每日日誌」', checked: false, action: 'jarvis' },
+          { id: 'sop_pre3', stage: 'pre', text: '過一次「盤前交易規則檢查表」，確認止蝕位同 1R 股數、絕不追高', checked: false, action: '' },
+          // 盤中 (Intraday)
+          { id: 'sop_in1', stage: 'intra', text: '開市首 30–60 分鐘只專注 Focus 名單，成交後即時喺 IBKR 掛硬止蝕單', checked: false, action: '' },
+          { id: 'sop_in2', stage: 'intra', text: '升至 +2R 至 +3R 分批止盈 1/3–1/2 並推保本，餘倉沿 10/21 EMA 移動止賺', checked: false, action: '' },
+          { id: 'sop_in3', stage: 'intra', text: '如當日冇符合條件嘅 A+ Setup，保持空倉並在每日日誌打卡「冇開倉日」', checked: false, action: 'daily' },
+          // 盤後 (Post-market)
+          { id: 'sop_post1', stage: 'post', text: '由 IBKR 下載最新 CSV 並拖入 APEX 匯入原始成交紀錄', checked: false, action: 'ibkr' },
+          { id: 'sop_post2', stage: 'post', text: '打開每筆「待覆盤」交易：補填初始止蝕價 ($) 計 R 倍數、揀紅黃綠燈、策略與標籤', checked: false, action: 'tradelog' },
+          { id: 'sop_post3', stage: 'post', text: '編輯今日「每日日誌」補寫盤後反思與情緒，確認右上角顯示 ☁️ 已同步', checked: false, action: 'daily' },
+          // 週末 (Weekend)
+          { id: 'sop_wk1', stage: 'weekend', text: '去「數據洞察」檢視本週勝率、平均 R 倍數，以及最賺錢策略與最蝕錢錯誤標籤', checked: false, action: 'insights' },
+          { id: 'sop_wk2', stage: 'weekend', text: '去「大市分析」撰寫本週大市覆盤與下週領漲板塊計劃', checked: false, action: 'analysis' },
+          { id: 'sop_wk3', stage: 'weekend', text: '（可選）匯出 Notion CSV 或下載一次本地 JSON 雙重備份', checked: false, action: 'settings' },
+        ],
+      },
     };
   }
 
@@ -553,6 +574,17 @@ window.TJ.Store = (function () {
       }
       if (lightMigrated) {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+      }
+
+      // Ensure routine exists and auto-reset daily (pre/intra/post) on a new calendar day
+      const todayStr = new Date().toISOString().slice(0, 10);
+      if (!merged.routine || !Array.isArray(merged.routine.steps) || merged.routine.steps.length === 0) {
+        merged.routine = defaults.routine;
+      } else if (merged.routine.date !== todayStr) {
+        merged.routine.date = todayStr;
+        merged.routine.steps = merged.routine.steps.map((st) =>
+          st.stage === 'weekend' ? st : { ...st, checked: false }
+        );
       }
 
       return merged;
