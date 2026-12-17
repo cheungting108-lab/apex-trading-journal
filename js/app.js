@@ -219,8 +219,15 @@ window.TJ.App = (function () {
       settings: '⚙️ 去系統設定',
     };
 
-    // Risk Guardrails (Anti-December Overtrading & Loss Streak Alert)
+    // Risk Guardrails (Anti-December Overtrading & Loss Streak Alert + Dynamic Trim Hint)
     const guard = window.TJ.Analytics.evaluateRiskGuardrails(state.trades, state.accounts, state.dailyEntries);
+    const trimTipHtml =
+      guard.currentLight === 'GREEN'
+        ? `<div class="mt-12" style="padding-top:8px;border-top:1px solid var(--border-subtle);font-size:12.5px;color:#6ee7b7;">🎯 <strong>減倉提示（🟢 綠燈強市）</strong>：龍頭股順風，可試將初步止盈拉去 <strong>+5R 至 +7R</strong>，等盈利空間真正拉開！</div>`
+        : guard.currentLight === 'YELLOW' || guard.currentLight === 'RED'
+        ? `<div class="mt-12" style="padding-top:8px;border-top:1px solid var(--border-subtle);font-size:12.5px;color:#fcd34d;">🎯 <strong>減倉提示（${guard.currentLight === 'RED' ? '🔴 紅燈防禦市' : '🟡 黃燈震盪市'}）</strong>：縮返去 <strong>+3R 至 +4R</strong> 先鎖定少少利潤同推保本！</div>`
+        : `<div class="mt-12" style="padding-top:8px;border-top:1px solid var(--border-subtle);font-size:12.5px;color:var(--text-secondary);">🎯 <strong>動態減倉提示</strong>：🟢 綠燈強市（龍頭股順風）初步止盈拉去 <strong>+5R 至 +7R</strong>；🟡 黃燈／🔴 紅燈震盪市縮返去 <strong>+3R 至 +4R</strong> 先鎖定少少利潤同保本。</div>`;
+
     const guardBannerHtml = `
       <div class="card mb-16" style="padding:12px 16px;border-color:${guard.alerts.length > 0 ? 'rgba(239, 68, 68, 0.65)' : 'rgba(16, 185, 129, 0.3)'};background:${guard.alerts.length > 0 ? 'rgba(239, 68, 68, 0.08)' : 'var(--bg-surface)'};">
         <div class="flex-between" style="gap:10px;">
@@ -232,6 +239,7 @@ window.TJ.App = (function () {
           </div>
           <span class="text-muted" style="font-size:11.5px;">紅燈上限 0.25% · 黃燈 0.30% · 綠燈 0.50% · 連輸 5 筆停手</span>
         </div>
+        ${trimTipHtml}
         ${
           guard.alerts.length > 0
             ? `<div class="mt-12" style="display:flex;flex-direction:column;gap:6px;">
