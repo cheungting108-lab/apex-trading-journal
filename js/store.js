@@ -76,7 +76,7 @@ window.TJ.Store = (function () {
         { id: 'r_b4', phase: 'Before', text: '嚴禁追高：股價偏離 10 EMA 超過 2 倍 ADR 絕不入場', checked: false },
         // During (盤中)
         { id: 'r_d1', phase: 'During', text: '成交後立即在 IBKR 掛好硬止蝕單（Hard Stop Loss）', checked: false },
-        { id: 'r_d2', phase: 'During', text: '升至 +2R 至 +3R 時分批止盈 1/3 至 1/2，並將止蝕推至保本位', checked: false },
+        { id: 'r_d2', phase: 'During', text: '動態減倉：🟢 綠燈強市初步止盈拉去 +5R 至 +7R 拉開空間；🟡/🔴 震盪市縮至 +3R 至 +4R 先鎖定利潤並推保本', checked: false },
         { id: 'r_d3', phase: 'During', text: '剩餘核心倉位以日線收市跌穿 10 EMA / 21 EMA 作為移動止賺', checked: false },
         // After (盤後)
         { id: 'r_a1', phase: 'After', text: '收市後匯入 IBKR CSV，為每筆交易填寫 Initial Stop、Setup 與標籤', checked: false },
@@ -345,7 +345,7 @@ window.TJ.Store = (function () {
           { id: 'sop_pre3', stage: 'pre', text: '過一次「盤前交易規則檢查表」，確認止蝕位同 1R 股數、絕不追高', checked: false, action: '' },
           // 盤中 (Intraday)
           { id: 'sop_in1', stage: 'intra', text: '開市首 30–60 分鐘只專注 Focus 名單，成交後即時喺 IBKR 掛硬止蝕單', checked: false, action: '' },
-          { id: 'sop_in2', stage: 'intra', text: '升至 +2R 至 +3R 分批止盈 1/3–1/2 並推保本，餘倉沿 10/21 EMA 移動止賺', checked: false, action: '' },
+          { id: 'sop_in2', stage: 'intra', text: '動態減倉：🟢 綠燈強市初步止盈拉去 +5R 至 +7R；🟡/🔴 震盪市縮返去 +3R 至 +4R 先鎖定少少利潤同保本，餘倉沿 10/21 EMA 移動止賺', checked: false, action: '' },
           { id: 'sop_in3', stage: 'intra', text: '如當日冇符合條件嘅 A+ Setup，保持空倉並在每日日誌打卡「冇開倉日」', checked: false, action: 'daily' },
           // 盤後 (Post-market)
           { id: 'sop_post1', stage: 'post', text: '由 IBKR 下載最新 CSV 並拖入 APEX 匯入原始成交紀錄', checked: false, action: 'ibkr' },
@@ -607,6 +607,32 @@ window.TJ.Store = (function () {
         merged.routine.steps = merged.routine.steps.map((st) =>
           st.stage === 'weekend' ? st : { ...st, checked: false }
         );
+      }
+
+      // Migrate legacy +2R/+3R trim rule text to dynamic Traffic-Light trim guidance (+5R-7R vs +3R-4R)
+      let trimRuleMigrated = false;
+      const newRuleD2 = '動態減倉：🟢 綠燈強市初步止盈拉去 +5R 至 +7R 拉開空間；🟡/🔴 震盪市縮至 +3R 至 +4R 先鎖定利潤並推保本';
+      const newSopIn2 = '動態減倉：🟢 綠燈強市初步止盈拉去 +5R 至 +7R；🟡/🔴 震盪市縮返去 +3R 至 +4R 先鎖定少少利潤同保本，餘倉沿 10/21 EMA 移動止賺';
+      if (Array.isArray(merged.rules)) {
+        merged.rules = merged.rules.map((r) => {
+          if (r.id === 'r_d2' && r.text.includes('+2R 至 +3R')) {
+            trimRuleMigrated = true;
+            return { ...r, text: newRuleD2 };
+          }
+          return r;
+        });
+      }
+      if (merged.routine && Array.isArray(merged.routine.steps)) {
+        merged.routine.steps = merged.routine.steps.map((st) => {
+          if (st.id === 'sop_in2' && st.text.includes('+2R 至 +3R')) {
+            trimRuleMigrated = true;
+            return { ...st, text: newSopIn2 };
+          }
+          return st;
+        });
+      }
+      if (trimRuleMigrated) {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
       }
 
       return merged;
