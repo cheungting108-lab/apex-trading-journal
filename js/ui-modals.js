@@ -698,14 +698,37 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
   }
 
   /* ------------------------------------------------------------------------
-     3. ADD DAILY JOURNAL ENTRY MODAL
+     3. ADD / EDIT DAILY JOURNAL ENTRY MODAL
      ------------------------------------------------------------------------ */
-  function openDailyEntryModal(onComplete) {
+  function openDailyEntryModal(entryIdOrCb, maybeCb) {
+    let entryId = null;
+    let onComplete = null;
+    if (typeof entryIdOrCb === 'function') {
+      onComplete = entryIdOrCb;
+    } else {
+      entryId = entryIdOrCb || null;
+      onComplete = maybeCb;
+    }
+
+    const state = window.TJ.Store.get();
+    const existing = entryId ? state.dailyEntries.find((d) => d.id === entryId) : null;
     const today = new Date().toISOString().slice(0, 10);
+    const d = existing
+      ? JSON.parse(JSON.stringify(existing))
+      : {
+          id: 'day_' + Date.now().toString(36),
+          date: today,
+          marketRegime: MARKET_LIGHTS[0],
+          mood: '冷靜專注',
+          tradedToday: true,
+          gamePlan: '',
+          review: '',
+        };
+
     openHTML(`
       <div class="modal-header">
         <div>
-          <div style="font-size:16px;font-weight:700;">新增每日交易日誌</div>
+          <div style="font-size:16px;font-weight:700;">${existing ? `編輯每日交易日誌 — ${esc(d.date)}` : '新增每日交易日誌'}</div>
           <div class="card-subtitle">記錄盤前作戰計劃、情緒狀態，就算冇開倉日都要記錄紀律！</div>
         </div>
         <button class="btn btn-ghost btn-sm" id="btnCloseModal">✕</button>
@@ -714,53 +737,60 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
         <div class="form-grid-3 mb-16">
           <div class="form-field">
             <label>日期</label>
-            <input id="dDate" type="date" class="input mono" value="${today}" />
+            <input id="dDate" type="date" class="input mono" value="${esc(d.date)}" />
           </div>
           <div class="form-field">
             <label>大市環境（紅黃綠燈）</label>
             <select id="dRegime" class="input">
-              ${buildMarketLightOptions(MARKET_LIGHTS[0], false)}
+              ${buildMarketLightOptions(d.marketRegime, false)}
             </select>
           </div>
           <div class="form-field">
             <label>心態 / 情緒</label>
-            <input id="dMood" class="input" placeholder="例如：冷靜專注、有耐性、FOMO" value="冷靜專注" />
+            <input id="dMood" class="input" placeholder="例如：冷靜專注、有耐性、FOMO" value="${esc(d.mood)}" />
           </div>
         </div>
         <div class="form-field mb-16">
-          <label>盤前作戰計劃與觀察名單</label>
-          <textarea id="dPlan" class="input" placeholder="今日重點觀察嘅領漲股、風險上限、關鍵價位提醒..."></textarea>
+          <label>盤前作戰計劃與大市體檢</label>
+          <textarea id="dPlan" class="input" style="min-height:140px;" placeholder="今日大市紅綠燈、風險上限、執行紀律或重點觀察...">${esc(d.gamePlan)}</textarea>
         </div>
         <div class="form-field mb-16">
           <label>盤後覆盤與情緒反思</label>
-          <textarea id="dReview" class="input" placeholder="今日有冇嚴格遵守交易規則？有冇衝動出手或追高？"></textarea>
+          <textarea id="dReview" class="input" style="min-height:110px;" placeholder="今日有冇嚴格遵守交易規則？有冇衝動出手或追高？">${esc(d.review)}</textarea>
         </div>
         <label class="flex-row" style="cursor:pointer;">
-          <input type="checkbox" id="dTraded" checked style="accent-color:var(--accent);width:15px;height:15px;" />
+          <input type="checkbox" id="dTraded" ${d.tradedToday ? 'checked' : ''} style="accent-color:var(--accent);width:15px;height:15px;" />
           <span>今日有開倉交易（取消勾選代表「冇開倉日」）</span>
         </label>
       </div>
       <div class="modal-footer">
         <button class="btn btn-ghost" id="btnCancelDaily">取消</button>
-        <button class="btn btn-primary" id="btnSaveDaily">儲存日誌</button>
+        <button class="btn btn-primary" id="btnSaveDaily">${existing ? '儲存修改' : '儲存日誌'}</button>
       </div>
     `);
 
     document.getElementById('btnCloseModal').onclick = close;
     document.getElementById('btnCancelDaily').onclick = close;
     document.getElementById('btnSaveDaily').onclick = () => {
+      const updatedEntry = {
+        ...d,
+        date: document.getElementById('dDate').value || today,
+        marketRegime: document.getElementById('dRegime').value.trim(),
+        mood: document.getElementById('dMood').value.trim(),
+        tradedToday: document.getElementById('dTraded').checked,
+        gamePlan: document.getElementById('dPlan').value.trim(),
+        review: document.getElementById('dReview').value.trim(),
+      };
       window.TJ.Store.update((s) => {
-        s.dailyEntries.unshift({
-          id: 'day_' + Date.now().toString(36),
-          date: document.getElementById('dDate').value || today,
-          marketRegime: document.getElementById('dRegime').value.trim(),
-          mood: document.getElementById('dMood').value.trim(),
-          tradedToday: document.getElementById('dTraded').checked,
-          gamePlan: document.getElementById('dPlan').value.trim(),
-          review: document.getElementById('dReview').value.trim(),
-        });
+        if (existing) {
+          const idx = s.dailyEntries.findIndex((x) => x.id === existing.id);
+          if (idx !== -1) s.dailyEntries[idx] = updatedEntry;
+        } else {
+          s.dailyEntries.unshift(updatedEntry);
+        }
+        s.dailyEntries.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
       });
-      toast('已儲存每日日誌');
+      toast(existing ? '已更新每日日誌' : '已儲存每日日誌');
       close();
       if (onComplete) onComplete();
     };
@@ -861,6 +891,59 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
       '🌍 大市紅綠燈體檢\n🟢 綠燈：【進攻模式 / 主做強勢回調做多】\nQQQ 企穩 50 EMA 上方，IWM 同步走強，Leader 領漲比例達 64.2%，單筆風險建議 0.5%。\n\n🎯 今晚精選 Focus 股\n• NVDA（做多｜Semiconductors）：貼近 9 EMA，建議最大止損 2.2%，動態股數 32 股\n• PLTR（做多｜Packaged Software）：縮量回踩 21 EMA，建議最大止損 2.5%，動態股數 58 股\n• ALAB（做多｜Semiconductors）：高相對強度領漲股，建議最大止損 2.5%，動態股數 28 股\n\n🛡️ 今晚執行紀律\n嚴守 0.5% 單筆風險，成交即掛硬止蝕，切忌追高偏離 10 EMA 過遠之延伸股。',
   };
 
+  /**
+   * Filters out TG-only scanner sections from J.A.R.V.I.S. briefing so APEX
+   * Daily Journal stays clean (keeps Market Health & Execution Discipline).
+   */
+  function filterJarvisBriefingForJournal(rawText, marketHealth) {
+    const EXCLUDE_HEADING_RE =
+      /強弱板塊集中度|強弱板塊|Top\s*弱勢行業|弱勢行業|弱勢板塊|盤前跳空異動速報|盤前跳空低開|盤前跳空|今晚精選\s*Focus|Focus\s*股|Potent\s*觀察名單|Potent\s*名單/i;
+    const SECTION_START_RE = /^(?:[🌍🔥⚡🎯⏳🛡️📊📋💡❄️🧭📌🔹🔸]|#{1,3}\s|【)/;
+
+    const lines = String(rawText || '').split(/\r?\n/);
+    const kept = [];
+    let skipping = false;
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        if (!skipping && kept.length > 0 && kept[kept.length - 1] !== '') {
+          kept.push('');
+        }
+        continue;
+      }
+
+      const isSectionHeader = SECTION_START_RE.test(trimmed) || EXCLUDE_HEADING_RE.test(trimmed);
+      if (isSectionHeader) {
+        if (EXCLUDE_HEADING_RE.test(trimmed)) {
+          skipping = true;
+          continue;
+        }
+        // Only exit skipping mode when a genuinely kept section header begins
+        if (SECTION_START_RE.test(trimmed)) {
+          skipping = false;
+        }
+      }
+
+      if (!skipping) {
+        kept.push(line);
+      }
+    }
+
+    const cleaned = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (cleaned) return cleaned;
+
+    // Fallback summary if briefing_text had no recognized kept sections
+    const mh = marketHealth || {};
+    return [
+      `🌍 大市紅綠燈體檢`,
+      mh.light || '',
+      mh.leading_ratio_pct !== undefined ? `領漲股比例：${mh.leading_ratio_pct}% · 建議單筆風險：${mh.risk_per_trade_pct ?? '—'}%` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
   function openJarvisImportModal(onComplete) {
     let parsedData = null;
 
@@ -868,14 +951,14 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
       `
       <div class="modal-header">
         <div>
-          <div style="font-size:16px;font-weight:700;">🤖 匯入 J.A.R.V.I.S. 盤前簡報（JSON）</div>
-          <div class="card-subtitle">拖放由 Telegram Bot 傳送嘅 .json 檔案，自動建立當日「每日日誌」（含紅綠燈、強弱板塊、Focus 名單與完整簡報）</div>
+          <div style="font-size:16px;font-weight:700;">🤖 匯入 J.A.R.V.I.S. 盤前簡報（日誌精簡版）</div>
+          <div class="card-subtitle">與 Telegram 分開：匯入時自動過濾板塊集中度、盤前跳空、Focus 與 Potent 名單，只保留大市紅綠燈體檢與執行紀律</div>
         </div>
         <button class="btn btn-ghost btn-sm" id="btnCloseModal">✕</button>
       </div>
       <div class="modal-body">
         <div class="flex-between mb-16">
-          <div class="card-subtitle">支援 J.A.R.V.I.S. v3.1 輸出嘅每日簡報 JSON 檔案</div>
+          <div class="card-subtitle">直接拖入 Telegram 收到嘅同一份 .json 即可（唔使改 Python 腳本）</div>
           <button class="btn btn-ghost btn-sm" id="btnLoadSampleJarvis">試用範例 J.A.R.V.I.S. JSON</button>
         </div>
 
@@ -924,26 +1007,19 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
 
         const mh = data.market_health || {};
         const dateStr = data.date || (data.date_hkt ? String(data.date_hkt).slice(0, 10) : new Date().toISOString().slice(0, 10));
-        const focusList = Array.isArray(data.focus_tickers) ? data.focus_tickers : [];
-        const strongInd = (data.top_strong_industries || []).map((x) => `${x.industry} (${x.leader_ticker})`).join('、');
-        const weakInd = (data.top_weak_industries || []).map((x) => `${x.industry} (${x.leader_ticker})`).join('、');
+        const filteredBriefing = filterJarvisBriefingForJournal(data.briefing_text, mh);
+        parsedData._filteredBriefing = filteredBriefing;
 
         previewArea.innerHTML = `
           <div class="card" style="background:var(--bg-surface-2);">
             <div class="flex-between mb-16">
               <div>
-                <div style="font-weight:700;font-size:15px;">${esc(mh.light || 'J.A.R.V.I.S. 盤前簡報')}</div>
+                <div style="font-weight:700;font-size:15px;">${esc(mh.light || 'J.A.R.V.I.S. 盤前體檢')}</div>
                 <div class="card-subtitle mono">日期：${esc(dateStr)} · 領漲股比例：${mh.leading_ratio_pct ?? '—'}% · 單筆建議風險：${mh.risk_per_trade_pct ?? '—'}%</div>
               </div>
-              <span class="badge badge-indigo">J.A.R.V.I.S. 同步預覽</span>
+              <span class="badge badge-cyan">已自動精簡（與 TG 分開）</span>
             </div>
-            <div class="flex-row mb-16" style="gap:6px;">
-              <span class="text-muted" style="font-size:12px;">🎯 今晚 Focus：</span>
-              ${focusList.length ? focusList.map((tk) => `<span class="badge badge-cyan mono">${esc(tk)}</span>`).join('') : '<span class="text-muted">無</span>'}
-            </div>
-            ${strongInd ? `<div style="font-size:12.5px;margin-bottom:4px;"><span class="pos">🔥 強勢板塊：</span>${esc(strongInd)}</div>` : ''}
-            ${weakInd ? `<div style="font-size:12.5px;margin-bottom:10px;"><span class="neg">❄️ 弱勢板塊：</span>${esc(weakInd)}</div>` : ''}
-            <div style="font-size:12.5px;color:var(--text-secondary);white-space:pre-wrap;max-height:180px;overflow-y:auto;border-top:1px solid var(--border-subtle);padding-top:10px;">${esc(data.briefing_text || '')}</div>
+            <div style="font-size:12.5px;color:var(--text-secondary);white-space:pre-wrap;max-height:220px;overflow-y:auto;border-top:1px solid var(--border-subtle);padding-top:10px;">${esc(filteredBriefing)}</div>
           </div>
         `;
         btnConfirm.disabled = false;
@@ -987,9 +1063,6 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
       const dateStr =
         parsedData.date ||
         (parsedData.date_hkt ? String(parsedData.date_hkt).slice(0, 10) : new Date().toISOString().slice(0, 10));
-      const focusList = Array.isArray(parsedData.focus_tickers) ? parsedData.focus_tickers : [];
-      const strongInd = (parsedData.top_strong_industries || []).map((x) => `${x.industry}（${x.leader_ticker}）`).join('、');
-      const weakInd = (parsedData.top_weak_industries || []).map((x) => `${x.industry}（${x.leader_ticker}）`).join('、');
 
       const regimeLine = [
         mh.light || 'J.A.R.V.I.S. 盤前體檢',
@@ -999,22 +1072,15 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
         .filter(Boolean)
         .join(' · ');
 
-      const planParts = [];
-      if (focusList.length) planParts.push(`🎯 Focus 焦點股：${focusList.join(', ')}`);
-      if (strongInd) planParts.push(`🔥 強勢板塊：${strongInd}`);
-      if (weakInd) planParts.push(`❄️ 弱勢板塊：${weakInd}`);
-      if (parsedData.briefing_text) planParts.push(`\n${parsedData.briefing_text}`);
-
       const newEntry = {
         id: 'day_jarvis_' + dateStr,
         date: dateStr,
         marketRegime: regimeLine,
         mood: '跟隨系統紀律',
         tradedToday: true,
-        gamePlan: planParts.join('\n'),
+        gamePlan: parsedData._filteredBriefing || filterJarvisBriefingForJournal(parsedData.briefing_text, mh),
         review: '（待收市後填寫盤後覆盤與情緒反思）',
         jarvisMeta: {
-          focusTickers: focusList,
           mode: mh.mode || '',
           riskPct: mh.risk_per_trade_pct ?? null,
         },
@@ -1023,7 +1089,6 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
       window.TJ.Store.update((s) => {
         const idx = s.dailyEntries.findIndex((d) => d.date === dateStr);
         if (idx !== -1) {
-          // Preserve existing user post-market review if already written
           const oldReview = s.dailyEntries[idx].review;
           if (oldReview && !oldReview.startsWith('（待收市後')) {
             newEntry.review = oldReview;
@@ -1032,9 +1097,10 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
         } else {
           s.dailyEntries.unshift(newEntry);
         }
+        s.dailyEntries.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
       });
 
-      toast(`已將 ${dateStr} 嘅 J.A.R.V.I.S. 簡報同步至「每日日誌」！`);
+      toast(`已將 ${dateStr} 嘅精簡版 J.A.R.V.I.S. 簡報同步至「每日日誌」！`);
       close();
       if (onComplete) onComplete();
     };
