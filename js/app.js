@@ -9,6 +9,7 @@ window.TJ.App = (function () {
     accountId: 'ALL',
     timeframe: 'ALL',
     rulePhase: 'Before',
+    routineStage: 'pre', // 'pre' | 'intra' | 'post' | 'weekend'
     equityMode: 'USD', // 'USD' | 'R'
     labSubTab: 'strategies', // 'strategies' | 'rules' | 'psychology' | 'tags'
     calYear: new Date().getFullYear(),
@@ -137,7 +138,64 @@ window.TJ.App = (function () {
     const rulesInPhase = state.rules.filter((r) => r.phase === ui.rulePhase);
     const monthLabel = `${ui.calYear} 年 ${ui.calMonth + 1} 月`;
 
+    // Daily SOP Routine stats (exclude weekend steps from daily progress bar)
+    const allRoutine = (state.routine && state.routine.steps) || [];
+    const dailySteps = allRoutine.filter((s) => s.stage !== 'weekend');
+    const dailyDone = dailySteps.filter((s) => s.checked).length;
+    const dailyPct = dailySteps.length > 0 ? Math.round((dailyDone / dailySteps.length) * 100) : 0;
+    const stageSteps = allRoutine.filter((s) => s.stage === ui.routineStage);
+
+    const actionBtnLabel = {
+      jarvis: '🤖 匯入簡報',
+      ibkr: '📥 匯入 IB CSV',
+      tradelog: '📝 去交易紀錄',
+      daily: '📓 去每日日誌',
+      insights: '📊 去數據洞察',
+      analysis: '🧭 去大市分析',
+      settings: '⚙️ 去系統設定',
+    };
+
     main.innerHTML = `
+      <!-- Daily Trading Workflow SOP Card -->
+      <div class="card mb-16" style="border-color:rgba(6, 182, 212, 0.35);">
+        <div class="card-header">
+          <div>
+            <div class="card-title">🧭 每日交易實戰流程（跟住做 SOP）</div>
+            <div class="card-subtitle">今日日常進度：<strong class="mono">${dailyDone} / ${dailySteps.length}</strong> 步（${dailyPct}%）· 每日自動重置並同步手機</div>
+          </div>
+          <div class="segmented" id="routineStageToggle">
+            <button class="${ui.routineStage === 'pre' ? 'active' : ''}" data-stage="pre">1. 盤前 (20:30)</button>
+            <button class="${ui.routineStage === 'intra' ? 'active' : ''}" data-stage="intra">2. 盤中</button>
+            <button class="${ui.routineStage === 'post' ? 'active' : ''}" data-stage="post">3. 盤後</button>
+            <button class="${ui.routineStage === 'weekend' ? 'active' : ''}" data-stage="weekend">4. 週末覆盤</button>
+          </div>
+        </div>
+        <div class="progress-track mb-16"><div class="progress-fill" style="width:${dailyPct}%;"></div></div>
+        <div>
+          ${stageSteps
+            .map(
+              (st) => `
+            <div class="rule-item ${st.checked ? 'checked' : ''}" data-sop-id="${esc(st.id)}" style="justify-content:space-between;align-items:center;">
+              <label class="flex-row" style="cursor:pointer;flex:1;gap:10px;align-items:flex-start;">
+                <input type="checkbox" ${st.checked ? 'checked' : ''} />
+                <span style="font-size:13px;">${esc(st.text)}</span>
+              </label>
+              ${
+                st.action && actionBtnLabel[st.action]
+                  ? `<button class="btn btn-ghost btn-xs" data-sop-action="${esc(st.action)}" style="margin-left:8px;">${actionBtnLabel[st.action]}</button>`
+                  : ''
+              }
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+        <div class="mt-12 flex-between">
+          <span class="text-muted" style="font-size:11.5px;">提示：點選右側快捷掣可直接開啟對應工具，完成後打勾即自動雲端同步</span>
+          <button class="btn btn-ghost btn-xs" id="btnResetRoutine">重置今日流程</button>
+        </div>
+      </div>
+
       <!-- Account Cards -->
       <div class="grid-${Math.min(3, Math.max(1, state.accounts.length))} mb-16">
         ${accountCardsHtml}
@@ -286,6 +344,49 @@ window.TJ.App = (function () {
       stats.equityCurve,
       ui.equityMode
     );
+
+    // Bind Daily SOP Workflow events
+    document.querySelectorAll('#routineStageToggle button').forEach((b) => {
+      b.onclick = () => {
+        ui.routineStage = b.getAttribute('data-stage');
+        render();
+      };
+    });
+    document.querySelectorAll('[data-sop-id] input[type="checkbox"]').forEach((chk) => {
+      chk.onchange = () => {
+        const sid = chk.closest('[data-sop-id]').getAttribute('data-sop-id');
+        window.TJ.Store.update((s) => {
+          const item = (s.routine && s.routine.steps || []).find((x) => x.id === sid);
+          if (item) item.checked = chk.checked;
+        });
+        render();
+      };
+    });
+    document.querySelectorAll('[data-sop-action]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const act = btn.getAttribute('data-sop-action');
+        if (act === 'jarvis') {
+          window.TJ.Modals.openJarvisImportModal(() => {
+            ui.tab = 'daily';
+            render();
+          });
+        } else if (act === 'ibkr') {
+          window.TJ.Modals.openIBKRImportModal(render);
+        } else {
+          ui.tab = act;
+          render();
+        }
+      };
+    });
+    document.getElementById('btnResetRoutine').onclick = () => {
+      window.TJ.Store.update((s) => {
+        if (s.routine && Array.isArray(s.routine.steps)) {
+          s.routine.steps.forEach((st) => (st.checked = false));
+        }
+      });
+      render();
+    };
 
     // Bind events
     document.querySelectorAll('#eqModeToggle button').forEach((b) => {
