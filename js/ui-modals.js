@@ -98,7 +98,7 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
     let newTradesOnly = [];
     let duplicateCount = 0;
     let lastCsvText = '';
-    let mergePositions = false; // 預設：原始成交不合併
+    let mergePositions = true; // 預設：自動合併配對買賣計平倉盈虧
 
     const accOptions = state.accounts
       .map((a) => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.broker)})</option>`)
@@ -109,7 +109,7 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
       <div class="modal-header">
         <div>
           <div style="font-size:16px;font-weight:700;">匯入 Interactive Brokers (IBKR) CSV</div>
-          <div class="card-subtitle">自動識別 Activity Statement &amp; Flex Query (Trades)，預設逐筆保留原始成交（亦可切換合併波段）</div>
+          <div class="card-subtitle">自動識別 Activity Statement &amp; Flex Query (Trades)，預設自動配對買賣與分批止盈計平倉盈虧（亦可切換原始成交）</div>
         </div>
         <button class="btn btn-ghost btn-sm" id="btnCloseModal">✕</button>
       </div>
@@ -123,8 +123,8 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
             <div class="form-field" style="min-width:230px;">
               <label>匯入模式</label>
               <select id="impMode" class="input">
-                <option value="raw" selected>原始成交（不合併，逐筆匯入）</option>
-                <option value="merged">合併成完整波段（自動合併加倉/分批）</option>
+                <option value="merged" selected>合併成完整波段（自動配對買賣計平倉盈虧）</option>
+                <option value="raw">原始成交（不合併，逐筆匯入）</option>
               </select>
             </div>
           </div>
