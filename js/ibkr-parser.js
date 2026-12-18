@@ -592,7 +592,7 @@ window.TJ.IBKRParser = (function () {
   }
 
   function parseAndMerge(csvText, accountId, options = {}) {
-    const mergePositions = options.mergePositions === true; // 預設 false：原始成交不合併
+    const mergePositions = options.mergePositions !== false; // 預設 true：自動配對買賣合併成完整波段計平倉盈虧
     const extracted = extractExecutions(csvText);
     const trades = mergePositions
       ? mergeExecutionsToTrades(extracted.executions, accountId)
