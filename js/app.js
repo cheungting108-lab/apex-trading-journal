@@ -718,6 +718,22 @@ window.TJ.App = (function () {
                           <td class="mono" style="font-size:12.5px;">
                             <div>$${t.avgEntryPrice}</div>
                             <div class="muted">→ ${t.avgExitPrice ? '$' + t.avgExitPrice : '—'}</div>
+                            ${(() => {
+                              const tps =
+                                Array.isArray(t.partialExits) && t.partialExits.length > 0
+                                  ? t.partialExits.filter((p) => p && p.price)
+                                  : (t.executions || [])
+                                      .filter((l) => /平倉|Exit/i.test(l.action || ''))
+                                      .map((l, idx) => ({ label: `TP${idx + 1}`, price: l.price, shares: l.quantity }));
+                              if (tps.length <= 1 && !(Array.isArray(t.partialExits) && t.partialExits.length > 0)) return '';
+                              return `<div class="flex-row" style="gap:3px;margin-top:3px;">${tps
+                                .slice(0, 3)
+                                .map(
+                                  (p, idx) =>
+                                    `<span class="badge badge-cyan" style="font-size:10px;padding:1px 5px;" title="${esc(p.note || '')}">${esc(p.label || `TP${idx + 1}`)} $${p.price}${p.shares ? '×' + p.shares : ''}</span>`
+                                )
+                                .join('')}</div>`;
+                            })()}
                           </td>
                           <td class="mono" style="font-size:12.5px;">
                             <div class="text-muted">
