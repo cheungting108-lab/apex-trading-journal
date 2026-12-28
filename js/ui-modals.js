@@ -344,8 +344,34 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
           notesAfter: '',
           reviewed: false,
           source: '手動輸入',
+          partialExits: [],
           executions: [],
         };
+
+    // Prepare 3 partial take-profit slots (TP1 / TP2 / TP3); auto-prefill from IBKR exit legs if not manually set yet
+    const existingExits =
+      Array.isArray(t.partialExits) && t.partialExits.length > 0
+        ? t.partialExits
+        : (t.executions || [])
+            .filter((l) => /平倉|Exit/i.test(l.action || ''))
+            .slice(0, 3)
+            .map((l) => ({
+              date: l.date || '',
+              shares: l.quantity ?? '',
+              price: l.price ?? '',
+              note: l.action || '',
+            }));
+    const tpSlots = [0, 1, 2].map((i) => ({
+      date: existingExits[i]?.date || '',
+      shares: existingExits[i]?.shares ?? '',
+      price: existingExits[i]?.price ?? '',
+      note: existingExits[i]?.note || '',
+    }));
+    const tpPlaceholders = [
+      '例：+3R–+5R 減 15% 推保本',
+      '例：+7R 逢強鎖利潤',
+      '例：收市跌穿 9/21 EMA 清倉',
+    ];
 
     const selectedTags = new Set(t.tags || []);
 
@@ -428,6 +454,41 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
             <label>目標止賺價 ($)</label>
             <input id="fTP" type="number" step="any" class="input mono" placeholder="選填" value="${esc(t.takeProfit ?? '')}" />
           </div>
+        </div>
+
+        <!-- 3-Tier Partial Take-Profit Slots (TP1 / TP2 / TP3) -->
+        <div class="card mb-16" style="background:var(--bg-surface-2);padding:12px 14px;border-color:rgba(6, 182, 212, 0.3);">
+          <div class="flex-between" style="margin-bottom:10px;gap:8px;">
+            <div>
+              <div style="font-size:13px;font-weight:700;">🎯 分批止盈紀錄（第 1–3 次）</div>
+              <div id="tpSummaryText" class="card-subtitle mono" style="margin-top:2px;">可填寫最多 3 次分批止盈，自動計算每次 R 倍數與加權平均賣出價</div>
+            </div>
+            <button type="button" class="btn btn-ghost btn-xs" id="btnApplyTpAvg">套用均價至「平均賣出價」</button>
+          </div>
+          ${tpSlots
+            .map(
+              (slot, i) => `
+            <div class="form-grid-4" style="gap:8px;${i < 2 ? 'margin-bottom:8px;' : ''}">
+              <div class="form-field">
+                <label>第 ${i + 1} 次日期 <span id="tpR${i}" class="mono" style="margin-left:4px;"></span></label>
+                <input id="tpDate${i}" type="date" class="input mono" value="${esc(slot.date)}" />
+              </div>
+              <div class="form-field">
+                <label>第 ${i + 1} 次賣出股數</label>
+                <input id="tpShares${i}" type="number" step="any" class="input mono" placeholder="股數" value="${esc(slot.shares)}" />
+              </div>
+              <div class="form-field">
+                <label>第 ${i + 1} 次賣出價 ($)</label>
+                <input id="tpPrice${i}" type="number" step="any" class="input mono" placeholder="成交價" value="${esc(slot.price)}" />
+              </div>
+              <div class="form-field">
+                <label>備註 / 觸發條件</label>
+                <input id="tpNote${i}" class="input" placeholder="${tpPlaceholders[i]}" value="${esc(slot.note)}" />
+              </div>
+            </div>
+          `
+            )
+            .join('')}
         </div>
 
         <div class="form-grid-4 mb-16">
@@ -677,12 +738,77 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
         </div>
         ${trimHintHtml}
       `;
+
+      // Update per-TP R-multiples & weighted average summary
+      let tpTotalShares = 0;
+      let tpNotional = 0;
+      let tpFilledCount = 0;
+      const riskPerSh = entry > 0 && stop > 0 ? Math.abs(entry - stop) : 0;
+      for (let i = 0; i < 3; i++) {
+        const sVal = parseFloat(document.getElementById(`tpShares${i}`).value);
+        const pVal = parseFloat(document.getElementById(`tpPrice${i}`).value);
+        const rBadgeEl = document.getElementById(`tpR${i}`);
+        if (Number.isFinite(pVal) && pVal > 0) {
+          tpFilledCount++;
+          const w = Number.isFinite(sVal) && sVal > 0 ? sVal : 1;
+          tpTotalShares += Number.isFinite(sVal) && sVal > 0 ? sVal : 0;
+          tpNotional += w * pVal;
+          if (riskPerSh > 1e-6 && entry > 0) {
+            const diff = side === 'Short' ? entry - pVal : pVal - entry;
+            const rVal = diff / riskPerSh;
+            rBadgeEl.innerHTML = `<span class="${rVal >= 0 ? 'pos' : 'neg'}">(${rVal >= 0 ? '+' : ''}${rVal.toFixed(1)}R)</span>`;
+          } else {
+            rBadgeEl.innerHTML = '';
+          }
+        } else {
+          rBadgeEl.innerHTML = '';
+        }
+      }
+      const tpSumEl = document.getElementById('tpSummaryText');
+      if (tpFilledCount > 0) {
+        const denom = tpTotalShares > 0 ? tpTotalShares : tpFilledCount;
+        const wAvg = tpNotional / denom;
+        tpSumEl.innerHTML = `已填 <strong>${tpFilledCount}</strong> 次分批止盈${tpTotalShares > 0 ? ` · 合計 <strong>${tpTotalShares}</strong> 股` : ''} · 加權均價 <strong class="pos">$${wAvg.toFixed(2)}</strong>`;
+      } else {
+        tpSumEl.textContent = '可填寫最多 3 次分批止盈，自動計算每次 R 倍數與加權平均賣出價';
+      }
     }
 
-    ['fSide', 'fStatus', 'fShares', 'fEntry', 'fExit', 'fStop', 'fTP', 'fComm', 'fAdr20', 'fMarket'].forEach((id) => {
+    ['fSide', 'fStatus', 'fShares', 'fEntry', 'fExit', 'fStop', 'fTP', 'fComm', 'fAdr20', 'fMarket',
+      'tpShares0', 'tpPrice0', 'tpShares1', 'tpPrice1', 'tpShares2', 'tpPrice2'].forEach((id) => {
       document.getElementById(id).addEventListener('input', updateLiveBanner);
       document.getElementById(id).addEventListener('change', updateLiveBanner);
     });
+    document.getElementById('btnApplyTpAvg').onclick = () => {
+      let totS = 0;
+      let notl = 0;
+      let cnt = 0;
+      let lastDate = '';
+      for (let i = 0; i < 3; i++) {
+        const dVal = document.getElementById(`tpDate${i}`).value;
+        const sVal = parseFloat(document.getElementById(`tpShares${i}`).value);
+        const pVal = parseFloat(document.getElementById(`tpPrice${i}`).value);
+        if (Number.isFinite(pVal) && pVal > 0) {
+          cnt++;
+          const w = Number.isFinite(sVal) && sVal > 0 ? sVal : 1;
+          totS += Number.isFinite(sVal) && sVal > 0 ? sVal : 0;
+          notl += w * pVal;
+          if (dVal && dVal > lastDate) lastDate = dVal;
+        }
+      }
+      if (cnt === 0) {
+        toast('請先填寫至少一次止盈賣出價', true);
+        return;
+      }
+      const avgP = notl / (totS > 0 ? totS : cnt);
+      document.getElementById('fExit').value = Number(avgP.toFixed(4));
+      if (totS > 0 && !(parseFloat(document.getElementById('fShares').value) > 0)) {
+        document.getElementById('fShares').value = totS;
+      }
+      if (lastDate) document.getElementById('fExitDate').value = lastDate;
+      updateLiveBanner();
+      toast(`已套用分批加權均價 $${avgP.toFixed(2)} 至平均賣出價！`);
+    };
     updateLiveBanner();
 
     if (existing) {
@@ -713,8 +839,37 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
       const exitDate = status === 'Closed' ? document.getElementById('fExitDate').value : '';
       const shares = parseFloat(document.getElementById('fShares').value) || 0;
       const avgEntryPrice = parseFloat(document.getElementById('fEntry').value) || 0;
+
+      // Collect partial take-profit records (TP1–TP3)
+      const partialExits = [];
+      let tpWeightSum = 0;
+      let tpNotionalSum = 0;
+      for (let i = 0; i < 3; i++) {
+        const dVal = document.getElementById(`tpDate${i}`).value;
+        const sVal = parseFloat(document.getElementById(`tpShares${i}`).value);
+        const pVal = parseFloat(document.getElementById(`tpPrice${i}`).value);
+        const nVal = document.getElementById(`tpNote${i}`).value.trim();
+        if (dVal || (Number.isFinite(sVal) && sVal > 0) || (Number.isFinite(pVal) && pVal > 0) || nVal) {
+          partialExits.push({
+            label: `TP${i + 1}`,
+            date: dVal || '',
+            shares: Number.isFinite(sVal) && sVal > 0 ? sVal : null,
+            price: Number.isFinite(pVal) && pVal > 0 ? pVal : null,
+            note: nVal,
+          });
+          if (Number.isFinite(pVal) && pVal > 0) {
+            const w = Number.isFinite(sVal) && sVal > 0 ? sVal : 1;
+            tpWeightSum += w;
+            tpNotionalSum += w * pVal;
+          }
+        }
+      }
+
       const avgExitRaw = parseFloat(document.getElementById('fExit').value);
-      const avgExitPrice = Number.isFinite(avgExitRaw) && avgExitRaw > 0 ? avgExitRaw : null;
+      let avgExitPrice = Number.isFinite(avgExitRaw) && avgExitRaw > 0 ? avgExitRaw : null;
+      if (avgExitPrice === null && tpWeightSum > 0) {
+        avgExitPrice = Number((tpNotionalSum / tpWeightSum).toFixed(4));
+      }
       const stopRaw = parseFloat(document.getElementById('fStop').value);
       const tpRaw = parseFloat(document.getElementById('fTP').value);
       const mfeRaw = parseFloat(document.getElementById('fMfeR').value);
@@ -747,6 +902,7 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
         maxShares: Math.max(shares, t.maxShares || shares),
         avgEntryPrice,
         avgExitPrice,
+        partialExits,
         initialStopLoss: Number.isFinite(stopRaw) && stopRaw > 0 ? stopRaw : null,
         takeProfit: Number.isFinite(tpRaw) && tpRaw > 0 ? tpRaw : null,
         mfeR: Number.isFinite(mfeRaw) && mfeRaw >= 0 ? mfeRaw : null,
