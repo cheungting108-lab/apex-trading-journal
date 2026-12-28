@@ -42,6 +42,7 @@ window.TJ.NotionExport = (function () {
       'Shares',
       'Avg Entry',
       'Avg Exit',
+      'Partial Exits (TP1-3)',
       'Initial Stop',
       'Initial Risk ($)',
       'R-Multiple',
@@ -63,6 +64,9 @@ window.TJ.NotionExport = (function () {
     for (const t of trades) {
       const rm = window.TJ.Analytics.getTradeRiskMetrics(t);
       const title = `${t.symbol} ${t.side} (${t.entryDate})`;
+      const tpsText = (t.partialExits || [])
+        .map((p, idx) => `${p.label || 'TP' + (idx + 1)}${p.date ? '(' + p.date + ')' : ''}: ${p.shares ? p.shares + 'sh@' : ''}${p.price ? '$' + p.price : ''}${p.note ? ' [' + p.note + ']' : ''}`)
+        .join(' | ');
       const legsText = (t.executions || [])
         .map((l) => `${l.date} ${l.action} ${l.quantity}@$${l.price}`)
         .join(' | ');
@@ -86,6 +90,7 @@ window.TJ.NotionExport = (function () {
         t.shares,
         t.avgEntryPrice,
         t.avgExitPrice ?? '',
+        tpsText,
         t.initialStopLoss ?? '',
         rm.initialRisk ?? '',
         rm.rMultiple !== null ? rm.rMultiple : '',
@@ -128,6 +133,15 @@ window.TJ.NotionExport = (function () {
     md += `| **Tags** | ${tagsStr} |\n`;
     if (t.tradingViewUrl) {
       md += `| **Chart** | [Open in TradingView](${t.tradingViewUrl}) |\n`;
+    }
+
+    if (t.partialExits && t.partialExits.length > 0) {
+      md += `\n## Partial Take-Profits (分批止盈紀錄)\n\n`;
+      md += `| Stage | Date | Shares | Price | Note |\n| :--- | :--- | ---: | ---: | :--- |\n`;
+      for (let i = 0; i < t.partialExits.length; i++) {
+        const p = t.partialExits[i];
+        md += `| ${p.label || 'TP' + (i + 1)} | ${p.date || '—'} | ${p.shares ?? '—'} | ${p.price ? '$' + p.price : '—'} | ${p.note || '—'} |\n`;
+      }
     }
 
     if (t.executions && t.executions.length > 0) {
