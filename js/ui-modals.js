@@ -1160,6 +1160,10 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
       { industry: 'Semiconductors', count: 14, share_pct: 18.2, avg_1m_pct: 16.4, leader_ticker: 'NVDA' },
       { industry: 'Packaged Software', count: 11, share_pct: 14.3, avg_1m_pct: 14.1, leader_ticker: 'PLTR' },
     ],
+    theme_one_liners: [
+      '• [🔥🚀 雙重共振] Semiconductors（NVDA, ALAB）：AI 伺服器需求與大行上調指引共振，屬具持續性主線。',
+      '• [🔥 強勢板塊] Packaged Software（PLTR, APP）：高增長軟件業績支撐，留意回踩 9/21 EMA 買點。',
+    ],
     top_weak_industries: [
       { industry: 'Oil & Gas Production', count: 6, share_pct: 9.1, avg_1m_pct: -8.2, leader_ticker: 'XOM' },
     ],
@@ -1169,50 +1173,96 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
   };
 
   /**
-   * Filters out greeting + TG-only scanner sections from J.A.R.V.I.S. briefing so APEX
-   * Daily Journal stays clean (keeps Market Health, Focus stocks & Execution Discipline).
+   * Unifies APEX Daily Journal format in strict 4-section order:
+   * 1. 🌍 大市紅綠燈體檢
+   * 2. 🚀 早期主題簇群 & Top 強勢板塊（一句點評）
+   * 3. 🎯 今晚精選 Focus 股（代號、方向、點評）
+   * 4. 🛡️ 今晚執行紀律
    */
-  function filterJarvisBriefingForJournal(rawText, marketHealth) {
-    const EXCLUDE_HEADING_RE =
-      /強弱板塊集中度|強弱板塊|Top\s*弱勢行業|弱勢行業|弱勢板塊|盤前跳空異動速報|盤前跳空低開|盤前跳空|Potent\s*觀察名單|Potent\s*名單/i;
+  function filterJarvisBriefingForJournal(rawText, marketHealth, extraData = {}) {
+    const MARKET_HEADING_RE = /大市紅綠燈|大市體檢/i;
     const FOCUS_HEADING_RE = /今晚精選|Focus\s*股/i;
-    const EXCLUDE_SUBBLOCK_RE = /四大指數|標竿體檢/i;
+    const DISCIPLINE_HEADING_RE = /執行紀律|今晚紀律/i;
+    const EXCLUDE_SUBBLOCK_RE = /四大指數|五大指數|五大標竿|標竿體檢/i;
     const EXCLUDE_SINGLE_LINE_RE = /^(?:[-•*]\s*)?(?:領導股佔比|領漲股佔比|領漲股比例|領漲比例)\s*[：:]/i;
-    const EXCLUDE_INDEX_BULLET_RE = /^(?:[-•*]\s*)?(?:QQQ|IWM|SK\s*海力士|台積電|000660\.KS|2330\.TW)\b/i;
+    const EXCLUDE_INDEX_BULLET_RE = /^(?:[-•*]\s*)?(?:QQQ|IWM|SOXX|SK\s*海力士|台積電|000660\.KS|2330\.TW)\b/i;
     const GREETING_RE = /^(?:👋|你好|我是\s*Martin\s*Luk|以下為你準備)/i;
-    const SECTION_START_RE = /^(?:[🌍🔥⚡🎯⏳🛡️📊📋💡❄️🧭📌🔹🔸]|#{1,3}\s|【)/;
+    const SECTION_START_RE = /^(?:[🌍🚀🔥⚡🎯⏳🛡️📊📋💡❄️🧭📌🔹🔸]|#{1,3}\s|【)/;
 
     const lines = String(rawText || '').split(/\r?\n/);
-    const kept = [];
-    let skipping = false;
+    const secMarket = [];
+    const secFocusRaw = [];
+    const secDiscipline = [];
+    let currentSec = null; // 'market' | 'focus' | 'discipline' | 'skip'
     let skippingSubblock = false;
-    let inFocusSection = false;
-    let focusBuffer = [];
 
-    const flushFocusBuffer = () => {
-      if (focusBuffer.length === 0) return;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        skippingSubblock = false;
+        continue;
+      }
+      if (currentSec === null && (GREETING_RE.test(trimmed) || /交易助理\s*J\.A\.R\.V\.I\.S\.|開市前精算簡報/i.test(trimmed))) {
+        continue;
+      }
+
+      if (SECTION_START_RE.test(trimmed)) {
+        skippingSubblock = false;
+        if (MARKET_HEADING_RE.test(trimmed)) {
+          currentSec = 'market';
+          continue;
+        }
+        if (FOCUS_HEADING_RE.test(trimmed)) {
+          currentSec = 'focus';
+          continue;
+        }
+        if (DISCIPLINE_HEADING_RE.test(trimmed)) {
+          currentSec = 'discipline';
+          continue;
+        }
+        currentSec = 'skip';
+        continue;
+      }
+
+      if (currentSec === 'market') {
+        if (EXCLUDE_SINGLE_LINE_RE.test(trimmed)) continue;
+        if (EXCLUDE_SUBBLOCK_RE.test(trimmed)) {
+          skippingSubblock = true;
+          continue;
+        }
+        if (skippingSubblock) {
+          if (/^[-•*]\s/.test(trimmed) || EXCLUDE_INDEX_BULLET_RE.test(trimmed)) continue;
+          skippingSubblock = false;
+        }
+        if (EXCLUDE_INDEX_BULLET_RE.test(trimmed)) continue;
+        secMarket.push(line);
+      } else if (currentSec === 'focus') {
+        secFocusRaw.push(line);
+      } else if (currentSec === 'discipline') {
+        secDiscipline.push(line);
+      }
+    }
+
+    // Condense Focus stocks to "• Ticker（方向）：點評"
+    const focusFormatted = [];
+    if (secFocusRaw.length > 0) {
       const items = [];
       let current = null;
-
       const parseDir = (txt) => {
         if (/做空|Short|空單|反彈空/i.test(txt)) return '做空';
         if (/做多|Long|多單|回調多|防守多/i.test(txt)) return '做多';
         return '';
       };
-
-      const DETAIL_SKIP_RE = /^(?:[-•*]\s*)?(?:行業|板塊|流動性|20D\s*ADR|ADR|距\s*9|EMA|均線|建議最大止損|最大止損|止損|止蝕|動態倉位|建議股數|倉位|股數|收報|現價|價格|成交額|市值|Tier\s*[ABC])\b/i;
+      const DETAIL_SKIP_RE = /^(?:[-•*]\s*)?(?:行業|板塊|流動性|20D\s*ADR|ADR|距\s*9|EMA|均線|建議最大止損|最大止損|止損|止蝕|動態倉位|建議股數|倉位|股數|收報|現價|價格|成交額|市值|Tier\s*[ABC]|Sweet\s*Spot)\b/i;
       const COMMENT_LABEL_RE = /^(?:[-•*]\s*)?(?:一句點評|點評|簡評|評語|備註|邏輯|理由)\s*[：:]\s*/i;
       const DIR_LABEL_RE = /^(?:[-•*]\s*)?(?:方向|操作方向|交易方向)\s*[：:]\s*(.+)$/i;
 
-      for (const rawLine of focusBuffer) {
+      for (const rawLine of secFocusRaw) {
         const t = rawLine.trim();
         if (!t) continue;
-
-        // Check if this line starts a new stock item (e.g. "1. NVDA ..." or "• NVDA（做多）..." or "- NVDA: ...")
         const stockMatch = t.match(/^(?:(?:\d+[.)、]|[-•*])\s*)?\$?([A-Z]{1,5})(?=[\s（(｜|：:，,]|$)(.*)$/);
         const isMetaBullet = DETAIL_SKIP_RE.test(t) || COMMENT_LABEL_RE.test(t) || DIR_LABEL_RE.test(t);
-
-        if (stockMatch && !isMetaBullet && !/^(?:EMA|ADR|QQQ|IWM|USD|HKT|USIC|TIER)$/i.test(stockMatch[1])) {
+        if (stockMatch && !isMetaBullet && !/^(?:EMA|ADR|QQQ|IWM|SOXX|USD|HKT|USIC|TIER)$/i.test(stockMatch[1])) {
           if (current) items.push(current);
           const ticker = stockMatch[1];
           const rest = stockMatch[2] || '';
@@ -1222,7 +1272,6 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
           if (inlineCommentMatch) {
             comment = inlineCommentMatch[1].trim();
           } else {
-            // Single-line format like "（做多｜Semiconductors）：貼近 9 EMA..."
             const colonIdx = Math.max(rest.lastIndexOf('：'), rest.lastIndexOf(':'));
             if (colonIdx !== -1) {
               const afterColon = rest.slice(colonIdx + 1).trim();
@@ -1234,32 +1283,20 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
           current = { ticker, dir, comment };
           continue;
         }
-
         if (!current) continue;
-
         const dirLine = t.match(DIR_LABEL_RE);
         if (dirLine) {
           current.dir = parseDir(dirLine[1]) || dirLine[1].trim();
           continue;
         }
-
         if (COMMENT_LABEL_RE.test(t)) {
           current.comment = t.replace(COMMENT_LABEL_RE, '').trim();
           continue;
         }
-
-        if (DETAIL_SKIP_RE.test(t)) {
-          continue;
-        }
-
-        // If line contains inline direction or comment without explicit prefix
-        if (!current.dir && parseDir(t)) {
-          current.dir = parseDir(t);
-        }
+        if (DETAIL_SKIP_RE.test(t)) continue;
+        if (!current.dir && parseDir(t)) current.dir = parseDir(t);
         const inlineComment2 = t.match(/(?:一句點評|點評|簡評|評語)\s*[：:]\s*(.+)$/);
-        if (inlineComment2) {
-          current.comment = inlineComment2[1].trim();
-        }
+        if (inlineComment2) current.comment = inlineComment2[1].trim();
       }
       if (current) items.push(current);
 
@@ -1267,98 +1304,54 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
         for (const it of items) {
           const dirPart = it.dir ? `（${it.dir}）` : '';
           const commentPart = it.comment ? `：${it.comment}` : '';
-          kept.push(`• ${it.ticker}${dirPart}${commentPart}`);
+          focusFormatted.push(`• ${it.ticker}${dirPart}${commentPart}`);
         }
       } else {
-        // Fallback: keep raw lines if unable to parse stock structure
-        kept.push(...focusBuffer);
+        focusFormatted.push(...secFocusRaw);
       }
-      focusBuffer = [];
-    };
-
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) {
-        skippingSubblock = false;
-        if (!skipping && !inFocusSection && kept.length > 0 && kept[kept.length - 1] !== '') {
-          kept.push('');
-        }
-        continue;
-      }
-
-      // Strip J.A.R.V.I.S. greeting / intro line before first section
-      if (kept.length === 0 && !inFocusSection && (GREETING_RE.test(trimmed) || /交易助理\s*J\.A\.R\.V\.I\.S\.|開市前精算簡報/i.test(trimmed))) {
-        continue;
-      }
-
-      // Strip standalone excluded lines (領導股佔比)
-      if (!inFocusSection && EXCLUDE_SINGLE_LINE_RE.test(trimmed)) {
-        continue;
-      }
-
-      const isSectionHeader = SECTION_START_RE.test(trimmed) || EXCLUDE_HEADING_RE.test(trimmed);
-      if (isSectionHeader) {
-        if (inFocusSection) {
-          flushFocusBuffer();
-          inFocusSection = false;
-          if (kept.length > 0 && kept[kept.length - 1] !== '') kept.push('');
-        }
-        skippingSubblock = false;
-        if (EXCLUDE_HEADING_RE.test(trimmed)) {
-          skipping = true;
-          continue;
-        }
-        if (SECTION_START_RE.test(trimmed)) {
-          skipping = false;
-          if (FOCUS_HEADING_RE.test(trimmed)) {
-            kept.push(line);
-            inFocusSection = true;
-            continue;
-          }
-        }
-      }
-
-      if (skipping) continue;
-
-      if (inFocusSection) {
-        focusBuffer.push(line);
-        continue;
-      }
-
-      // Strip sub-block like "四大指數 / 標竿體檢：" and its bullet lines
-      if (EXCLUDE_SUBBLOCK_RE.test(trimmed)) {
-        skippingSubblock = true;
-        continue;
-      }
-      if (skippingSubblock) {
-        if (/^[-•*]\s/.test(trimmed) || EXCLUDE_INDEX_BULLET_RE.test(trimmed)) {
-          continue;
-        }
-        skippingSubblock = false;
-      }
-      if (EXCLUDE_INDEX_BULLET_RE.test(trimmed)) {
-        continue;
-      }
-
-      kept.push(line);
     }
 
-    if (inFocusSection) {
-      flushFocusBuffer();
+    // Build Theme & Strong Sector 1-liners (use theme_one_liners from v3.4 JSON, or fallback from cluster/strong arrays)
+    let themeLines = Array.isArray(extraData.theme_one_liners) ? extraData.theme_one_liners.filter(Boolean) : [];
+    if (themeLines.length === 0) {
+      const seen = new Set();
+      for (const c of (extraData.fast_theme_clusters || []).slice(0, 5)) {
+        if (!c.industry || seen.has(c.industry)) continue;
+        seen.add(c.industry);
+        const tks = (c.tickers || []).slice(0, 3).join(', ');
+        themeLines.push(`• [🚀 早期簇群] ${c.industry}（${tks}）：近 3 日共振急升 +${c.avg_3d_pct ?? 0}%（${c.count ?? 0} 隻），首注窄止損試水。`);
+      }
+      for (const s of (extraData.top_strong_industries || []).slice(0, 5)) {
+        if (!s.industry || seen.has(s.industry)) continue;
+        seen.add(s.industry);
+        themeLines.push(`• [🔥 強勢板塊] ${s.industry}（龍頭 ${s.leader_ticker || ''}）：共 ${s.count ?? 0} 隻企穩 50/150 EMA，1M 均升 ${s.avg_1m_pct >= 0 ? '+' : ''}${s.avg_1m_pct ?? 0}%。`);
+      }
     }
 
-    const cleaned = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-    if (cleaned) return cleaned;
-
-    // Fallback summary if briefing_text had no recognized kept sections
+    // Strict 4-section assembly: Market Health > Themes & Strong Sectors (1-liner) > Focus > Discipline
     const mh = marketHealth || {};
-    return [
-      `🌍 大市紅綠燈體檢`,
-      mh.light || '',
-      mh.leading_ratio_pct !== undefined ? `領漲股比例：${mh.leading_ratio_pct}% · 建議單筆風險：${mh.risk_per_trade_pct ?? '—'}%` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const sections = [];
+
+    if (secMarket.length > 0) {
+      sections.push(`🌍 大市紅綠燈體檢\n${secMarket.join('\n')}`);
+    } else {
+      const fb = [mh.light || '', mh.breadth_5d_slope || '', mh.extension_warning || ''].filter(Boolean);
+      if (fb.length > 0) sections.push(`🌍 大市紅綠燈體檢\n${fb.join('\n')}`);
+    }
+
+    if (themeLines.length > 0) {
+      sections.push(`🚀 早期主題簇群 & Top 強勢板塊（一句點評）\n${themeLines.join('\n')}`);
+    }
+
+    if (focusFormatted.length > 0) {
+      sections.push(`🎯 今晚精選 Focus 股\n${focusFormatted.join('\n')}`);
+    }
+
+    if (secDiscipline.length > 0) {
+      sections.push(`🛡️ 今晚執行紀律\n${secDiscipline.join('\n')}`);
+    }
+
+    return sections.join('\n\n').trim() || `🌍 大市紅綠燈體檢\n${mh.light || ''}`;
   }
 
   function openJarvisImportModal(onComplete) {
@@ -1424,7 +1417,7 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
 
         const mh = data.market_health || {};
         const dateStr = data.date || (data.date_hkt ? String(data.date_hkt).slice(0, 10) : new Date().toISOString().slice(0, 10));
-        const filteredBriefing = filterJarvisBriefingForJournal(data.briefing_text, mh);
+        const filteredBriefing = filterJarvisBriefingForJournal(data.briefing_text, mh, data);
         parsedData._filteredBriefing = filteredBriefing;
 
         previewArea.innerHTML = `
@@ -1495,7 +1488,7 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
         marketRegime: regimeLine,
         mood: '跟隨系統紀律',
         tradedToday: true,
-        gamePlan: parsedData._filteredBriefing || filterJarvisBriefingForJournal(parsedData.briefing_text, mh),
+        gamePlan: parsedData._filteredBriefing || filterJarvisBriefingForJournal(parsedData.briefing_text, mh, parsedData),
         review: '（待收市後填寫盤後覆盤與情緒反思）',
         jarvisMeta: {
           mode: mh.mode || '',
