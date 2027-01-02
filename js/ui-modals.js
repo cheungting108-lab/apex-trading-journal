@@ -924,7 +924,28 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
         reviewed: document.getElementById('fReviewed').checked,
       };
 
+      // Auto-update Position Manager consec_losses rule (-0.5R => +1, >= +2.0R => 0, between => unchanged) once per closed trade with R
+      let consecNote = '';
+      const rmSaved = window.TJ.Analytics.getTradeRiskMetrics(updated);
+      const shouldCountConsec =
+        updated.status === 'Closed' &&
+        rmSaved.rMultiple !== null &&
+        !updated.consecCounted &&
+        window.TJ.PositionManager &&
+        typeof window.TJ.PositionManager.stepConsecLosses === 'function';
+
       window.TJ.Store.update((s) => {
+        if (shouldCountConsec && s.positionManager && s.positionManager.account_config) {
+          const cur = Math.max(0, parseInt(s.positionManager.account_config.consec_losses, 10) || 0);
+          const stepped = window.TJ.PositionManager.stepConsecLosses(cur, rmSaved.rMultiple);
+          s.positionManager.account_config.consec_losses = stepped.next;
+          updated.consecCounted = true;
+          if (stepped.action === 'increment') {
+            consecNote = `（R=${rmSaved.rMultiple}R，連蝕 +1 → ${stepped.next} 單）`;
+          } else if (stepped.action === 'reset') {
+            consecNote = `（R=+${rmSaved.rMultiple}R ≥ 2R，連蝕已歸零！）`;
+          }
+        }
         if (existing) {
           const idx = s.trades.findIndex((x) => x.id === existing.id);
           if (idx !== -1) s.trades[idx] = updated;
@@ -932,7 +953,7 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
           s.trades.unshift(updated);
         }
       });
-      toast(existing ? `已更新 ${symbol} 交易紀錄` : `已新增 ${symbol} 交易紀錄`);
+      toast((existing ? `已更新 ${symbol} 交易紀錄` : `已新增 ${symbol} 交易紀錄`) + consecNote);
       close();
       if (onComplete) onComplete();
     };
