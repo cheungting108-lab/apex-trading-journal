@@ -90,7 +90,10 @@ Trades,Data,Order,Stocks,USD,CRWD,"2026-12-03, 09:45:00",30,362.00,355.00,-10860
 Trades,Data,Order,Stocks,USD,CRWD,"2026-12-03, 14:22:18",-30,353.50,355.00,10605,-1.00,-10861.00,-257.00,-45,C
 Trades,Data,Order,Stocks,USD,META,"2026-12-09, 09:34:50",25,612.40,620.00,-15310,-1.05,15311.05,0,190,O
 Trades,Data,Order,Stocks,USD,META,"2026-12-11, 10:25:10",-10,634.00,631.00,6340,-1.00,-6124.42,214.58,30,C;P
-Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.50,-1.00,-9186.63,449.87,22.50,C`;
+Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.50,-1.00,-9186.63,449.87,22.50,C
+Open Positions,Header,DataDiscriminator,Asset Category,Currency,Symbol,Quantity,Mult,Cost Price,Cost Basis,Close Price,Value,Unrealized P/L,Code
+Open Positions,Data,Summary,Stocks,USD,NVDA,100,1,135.50,13550,138.90,13890,340,
+Open Positions,Data,Summary,Stocks,USD,PLTR,150,1,72.40,10860,74.10,11115,255,`;
 
   function openIBKRImportModal(onComplete) {
     const state = window.TJ.Store.get();
@@ -182,6 +185,42 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
           ? `原始成交 ${parsedResult.rawExecutionsCount} 筆 → 合併為 ${parsedResult.trades.length} 筆波段`
           : `原始成交共 ${parsedResult.rawExecutionsCount} 筆（不合併，逐筆匯入）`;
 
+        const detectedOpen = parsedResult.openPositions || [];
+        const hasOpenSection = Boolean(parsedResult.hasOpenPositionsSection);
+        const showOpenSyncCard = detectedOpen.length > 0 || hasOpenSection;
+
+        const openSyncHtml = showOpenSyncCard
+          ? `
+            <div class="card mb-16" style="background:rgba(16,185,129,0.06);border-color:rgba(16,185,129,0.35);padding:12px 14px;">
+              <div class="flex-between" style="flex-wrap:wrap;gap:8px;">
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:700;color:var(--text-primary);margin:0;">
+                  <input type="checkbox" id="chkSyncOpenPos" checked />
+                  🛡️ 自動同步持倉至「倉位管理 → 持倉監控表」（偵測到 ${detectedOpen.length} 隻持倉 · ${esc(parsedResult.openPositionsSource || '')}）
+                </label>
+                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--text-secondary);margin:0;">
+                  <input type="checkbox" id="chkRemoveClosedPos" ${hasOpenSection ? 'checked' : ''} />
+                  自動移除已平倉舊持倉
+                </label>
+              </div>
+              ${
+                detectedOpen.length > 0
+                  ? `<div class="flex-row" style="flex-wrap:wrap;gap:6px;margin-top:8px;">
+                      ${detectedOpen
+                        .map(
+                          (p) =>
+                            `<span class="badge ${p.side === 'LONG' ? 'badge-green' : 'badge-red'}" style="font-size:11.5px;">${esc(p.ticker)} ${p.side === 'LONG' ? '做多' : '做空'} ${p.shares}股 @ $${p.entry_price}</span>`
+                        )
+                        .join('')}
+                    </div>`
+                  : `<div style="font-size:12px;color:var(--text-muted);margin-top:6px;">IBKR Open Positions 報表目前為空倉（0 隻持倉）；勾選上方「自動移除已平倉舊持倉」可一鍵清空持倉監控表。</div>`
+              }
+              <div style="font-size:11.5px;color:var(--text-muted);margin-top:6px;">
+                💡 已存在嘅持倉會自動更新股數與均價，並<strong>保留你填好嘅 RTH 止損價</strong>；新持倉會先以 <strong>-2.5%</strong> 作保守預設止損，匯入後可到「持倉監控表」改成實際止損價。
+              </div>
+            </div>
+          `
+          : '';
+
         previewArea.innerHTML = `
           <div class="flex-between mb-16">
             <div class="flex-row">
@@ -191,9 +230,10 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
               ${parsedResult.skippedNonStock > 0 ? `<span class="badge badge-neutral">略過非股票 ${parsedResult.skippedNonStock} 筆</span>` : ''}
             </div>
           </div>
+          ${openSyncHtml}
           ${
             newTradesOnly.length === 0
-              ? `<div class="empty-state" style="padding:24px;">沒有需要匯入的新交易（所有紀錄均已存在）。</div>`
+              ? `<div class="empty-state" style="padding:20px;">沒有需要匯入的新交易紀錄（所有成交紀錄均已存在或檔案只含持倉）。</div>`
               : `
             <div class="table-wrap">
               <table class="data-table">
@@ -244,8 +284,27 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
           `
           }
         `;
-        btnConfirm.disabled = newTradesOnly.length === 0;
-        btnConfirm.textContent = `確認匯入 ${newTradesOnly.length} 筆新交易`;
+
+        const updateConfirmBtnState = () => {
+          const chkSync = document.getElementById('chkSyncOpenPos');
+          const willSyncOpen = Boolean(chkSync && chkSync.checked && showOpenSyncCard);
+          const canProceed = newTradesOnly.length > 0 || willSyncOpen;
+          btnConfirm.disabled = !canProceed;
+
+          if (newTradesOnly.length > 0 && willSyncOpen) {
+            btnConfirm.textContent = `確認匯入 ${newTradesOnly.length} 筆交易 ＋ 同步 ${detectedOpen.length} 隻持倉`;
+          } else if (newTradesOnly.length > 0) {
+            btnConfirm.textContent = `確認匯入 ${newTradesOnly.length} 筆新交易`;
+          } else if (willSyncOpen) {
+            btnConfirm.textContent = `確認同步 ${detectedOpen.length} 隻持倉至「持倉監控表」`;
+          } else {
+            btnConfirm.textContent = '確認匯入交易';
+          }
+        };
+
+        const chkSyncEl = document.getElementById('chkSyncOpenPos');
+        if (chkSyncEl) chkSyncEl.onchange = updateConfirmBtnState;
+        updateConfirmBtnState();
       } catch (err) {
         previewArea.innerHTML = `<div class="badge badge-red" style="padding:10px 14px;font-size:13px;">解析失敗：${esc(err.message)}</div>`;
         btnConfirm.disabled = true;
@@ -288,15 +347,38 @@ Trades,Data,Order,Stocks,USD,META,"2026-12-14, 15:10:05",-15,642.50,641.00,9637.
     };
 
     btnConfirm.onclick = () => {
-      if (newTradesOnly.length === 0) return;
+      const chkSync = document.getElementById('chkSyncOpenPos');
+      const chkRemove = document.getElementById('chkRemoveClosedPos');
+      const willSyncOpen = Boolean(chkSync && chkSync.checked && parsedResult);
+      if (newTradesOnly.length === 0 && !willSyncOpen) return;
+
       const targetAcc = document.getElementById('impAccount').value;
-      window.TJ.Store.update((s) => {
-        for (const t of newTradesOnly) {
-          t.accountId = targetAcc;
-          s.trades.unshift(t);
-        }
-      });
-      toast(`成功從 IBKR CSV 匯入 ${newTradesOnly.length} 筆美股交易！`);
+      if (newTradesOnly.length > 0) {
+        window.TJ.Store.update((s) => {
+          for (const t of newTradesOnly) {
+            t.accountId = targetAcc;
+            s.trades.unshift(t);
+          }
+        });
+      }
+
+      let syncRes = null;
+      if (willSyncOpen && window.TJ.PositionManager && window.TJ.PositionManager.syncOpenPositionsFromIBKR) {
+        syncRes = window.TJ.PositionManager.syncOpenPositionsFromIBKR(parsedResult.openPositions || [], {
+          removeClosed: Boolean(chkRemove && chkRemove.checked),
+        });
+      }
+
+      const parts = [];
+      if (newTradesOnly.length > 0) parts.push(`匯入 ${newTradesOnly.length} 筆交易`);
+      if (syncRes) {
+        const sub = [];
+        if (syncRes.added > 0) sub.push(`新增 ${syncRes.added}`);
+        if (syncRes.updated > 0) sub.push(`更新 ${syncRes.updated}`);
+        if (syncRes.removed > 0) sub.push(`移除已平倉 ${syncRes.removed}`);
+        parts.push(`持倉監控表已同步（${sub.length > 0 ? sub.join(' / ') : `現有 ${syncRes.total} 隻`}）`);
+      }
+      toast(`✅ ${parts.join('，')}！`);
       close();
       if (onComplete) onComplete();
     };
