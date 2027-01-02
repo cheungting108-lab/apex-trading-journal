@@ -127,17 +127,173 @@ window.TJ.IBKRParser = (function () {
       throw new Error('CSV 內容過少，搵唔到交易紀錄。');
     }
 
-    // 1) Detect IBKR Activity Statement CSV
+    // 1) Detect IBKR Activity Statement CSV (Trades and/or Open Positions section)
     const isActivityStatement = rows.some(
-      (r) => r[0] && r[0].toLowerCase() === 'trades' && r[1] && r[1].toLowerCase() === 'header'
+      (r) =>
+        r[0] &&
+        (r[0].toLowerCase() === 'trades' || r[0].toLowerCase() === 'open positions') &&
+        r[1] &&
+        r[1].toLowerCase() === 'header'
     );
 
     if (isActivityStatement) {
       return parseActivityStatement(rows);
     }
 
-    // 2) Detect IBKR Flex Query or Generic CSV (first row is header)
+    // 2) Detect IBKR Flex Query (Trades or Open Positions) or Generic CSV (first row is header)
     return parseFlexOrGeneric(rows);
+  }
+
+  function extractActivityOpenPositions(rows) {
+    let headers = null;
+    let hasSection = false;
+    const map = new Map();
+
+    for (const r of rows) {
+      if (!r[0] || r[0].toLowerCase() !== 'open positions') continue;
+      const rowType = (r[1] || '').toLowerCase();
+
+      if (rowType === 'header') {
+        headers = r;
+        hasSection = true;
+        continue;
+      }
+
+      if (rowType === 'data' && headers) {
+        const idxDiscriminator = findColIndex(headers, ['DataDiscriminator']);
+        const idxAsset = findColIndex(headers, ['Asset Category', 'AssetClass', '資產類別']);
+        const idxSymbol = findColIndex(headers, ['Symbol', '代碼']);
+        const idxQty = findColIndex(headers, ['Quantity', 'Position', '數量']);
+        const idxCostPrice = findColIndex(headers, ['Cost Price', 'CostBasisPrice', 'OpenPrice', 'Avg Price', '成本價格']);
+        const idxCostBasis = findColIndex(headers, ['Cost Basis', 'CostBasisMoney', '成本基礎']);
+        const idxClosePrice = findColIndex(headers, ['Close Price', 'MarkPrice', '收盤價']);
+
+        const discriminator = idxDiscriminator !== -1 ? (r[idxDiscriminator] || '').toLowerCase() : 'summary';
+        if (discriminator.includes('total') || discriminator.includes('lot')) {
+          continue;
+        }
+
+        const asset = idxAsset !== -1 ? (r[idxAsset] || '') : 'Stocks';
+        if (asset && !/stock|etf|equity|stk|股票/i.test(asset)) {
+          continue;
+        }
+
+        const ticker = idxSymbol !== -1 ? (r[idxSymbol] || '').toUpperCase().trim() : '';
+        if (!ticker) continue;
+
+        const qty = parseNumber(idxQty !== -1 ? r[idxQty] : 0);
+        if (Math.abs(qty) < 1e-6) continue;
+
+        const absQty = Math.abs(qty);
+        const side = qty > 0 ? 'LONG' : 'SHORT';
+
+        let entryPrice = idxCostPrice !== -1 ? Math.abs(parseNumber(r[idxCostPrice])) : 0;
+        if (entryPrice <= 0 && idxCostBasis !== -1) {
+          const basis = Math.abs(parseNumber(r[idxCostBasis]));
+          if (basis > 0) entryPrice = basis / absQty;
+        }
+        const closePrice = idxClosePrice !== -1 ? Math.abs(parseNumber(r[idxClosePrice])) : 0;
+        if (entryPrice <= 0 && closePrice > 0) {
+          entryPrice = closePrice;
+        }
+        if (entryPrice <= 0) continue;
+
+        const key = `${ticker}|${side}`;
+        if (map.has(key)) {
+          const prev = map.get(key);
+          const totalSh = prev.shares + absQty;
+          prev.entry_price = Number(((prev.shares * prev.entry_price + absQty * entryPrice) / totalSh).toFixed(4));
+          prev.shares = Number(totalSh.toFixed(4));
+          if (closePrice > 0) prev.close_price = Number(closePrice.toFixed(4));
+        } else {
+          map.set(key, {
+            ticker,
+            side,
+            shares: Number(absQty.toFixed(4)),
+            entry_price: Number(entryPrice.toFixed(4)),
+            close_price: closePrice > 0 ? Number(closePrice.toFixed(4)) : null,
+          });
+        }
+      }
+    }
+
+    return {
+      hasSection,
+      source: 'IBKR Open Positions 報表（最準確）',
+      positions: Array.from(map.values()),
+    };
+  }
+
+  function deriveOpenPositionsFromExecutions(executions) {
+    const bySymbol = {};
+    for (const ex of executions || []) {
+      if (!bySymbol[ex.symbol]) bySymbol[ex.symbol] = [];
+      bySymbol[ex.symbol].push(ex);
+    }
+
+    const positions = [];
+    for (const symbol of Object.keys(bySymbol)) {
+      const fills = bySymbol[symbol].slice().sort((a, b) => a.ts - b.ts);
+      let pos = 0;
+      let avgCost = 0;
+
+      for (const fill of fills) {
+        const codeUpper = String(fill.code || '').toUpperCase();
+        const isClosingOnly =
+          (codeUpper.includes('C') && !codeUpper.includes('O')) ||
+          (fill.ibRealizedPnl !== null && Math.abs(fill.ibRealizedPnl) > 1e-6);
+
+        if (Math.abs(pos) < 1e-6) {
+          // Skip closing-only fill from a position opened prior to this CSV's date range
+          if (isClosingOnly) continue;
+          pos = fill.quantity;
+          avgCost = fill.price;
+          continue;
+        }
+
+        const sameDir = (pos > 0 && fill.quantity > 0) || (pos < 0 && fill.quantity < 0);
+        const absPos = Math.abs(pos);
+        const absFill = Math.abs(fill.quantity);
+
+        if (sameDir) {
+          const newAbs = absPos + absFill;
+          avgCost = (absPos * avgCost + absFill * fill.price) / newAbs;
+          pos += fill.quantity;
+        } else if (absFill < absPos - 1e-6) {
+          pos += fill.quantity;
+        } else if (Math.abs(absFill - absPos) <= 1e-6) {
+          pos = 0;
+          avgCost = 0;
+        } else {
+          // Position flip
+          if (isClosingOnly) {
+            pos = 0;
+            avgCost = 0;
+          } else {
+            const rem = absFill - absPos;
+            pos = fill.quantity > 0 ? rem : -rem;
+            avgCost = fill.price;
+          }
+        }
+      }
+
+      if (Math.abs(pos) > 1e-6 && avgCost > 0) {
+        positions.push({
+          ticker: symbol,
+          side: pos > 0 ? 'LONG' : 'SHORT',
+          shares: Number(Math.abs(pos).toFixed(4)),
+          entry_price: Number(avgCost.toFixed(4)),
+          close_price: null,
+        });
+      }
+    }
+
+    positions.sort((a, b) => a.ticker.localeCompare(b.ticker));
+    return {
+      hasSection: false,
+      source: '由成交紀錄推算剩餘持倉',
+      positions,
+    };
   }
 
   function parseActivityStatement(rows) {
@@ -206,10 +362,13 @@ window.TJ.IBKRParser = (function () {
       }
     }
 
+    const openPosInfo = extractActivityOpenPositions(rows);
+
     return {
       format: 'IBKR Activity Statement CSV',
       executions,
       skippedNonStock,
+      openPosInfo,
     };
   }
 
@@ -235,6 +394,50 @@ window.TJ.IBKRParser = (function () {
     const idxCurrency = findColIndex(headers, ['CurrencyPrimary', 'Currency']);
     const idxRealized = findColIndex(headers, ['FifoPnlRealized', 'Realized P/L', 'RealizedPnl', 'RealizedPnL']);
     const idxCode = findColIndex(headers, ['Open/CloseIndicator', 'OpenClose', 'Code']);
+
+    // Check if this is a standalone IBKR Flex Query (Open Positions) CSV (no TradePrice / Buy/Sell)
+    const idxPosQty = findColIndex(headers, ['Position', 'Quantity', 'Qty', 'Shares']);
+    const idxCostBasisPrice = findColIndex(headers, ['CostBasisPrice', 'Cost Price', 'OpenPrice']);
+    const idxMarkPrice = findColIndex(headers, ['MarkPrice', 'Close Price']);
+    const hasTradePrice = findColIndex(headers, ['TradePrice', 'T. Price']) !== -1;
+    const hasBuySell = findColIndex(headers, ['Buy/Sell', 'Action']) !== -1;
+
+    if (!hasTradePrice && !hasBuySell && idxSymbol !== -1 && idxPosQty !== -1 && idxCostBasisPrice !== -1) {
+      const positions = [];
+      let skippedNonStock = 0;
+      for (let i = headerIdx + 1; i < rows.length; i++) {
+        const r = rows[i];
+        if (r.length < 3) continue;
+        const asset = idxAsset !== -1 ? (r[idxAsset] || '') : 'STK';
+        if (asset && !/stk|stock|etf|equity|股票/i.test(asset)) {
+          skippedNonStock++;
+          continue;
+        }
+        const ticker = (r[idxSymbol] || '').toUpperCase().trim();
+        if (!ticker || ticker === 'SYMBOL') continue;
+        const qty = parseNumber(r[idxPosQty]);
+        const entryPrice = Math.abs(parseNumber(r[idxCostBasisPrice]));
+        const closePrice = idxMarkPrice !== -1 ? Math.abs(parseNumber(r[idxMarkPrice])) : 0;
+        if (Math.abs(qty) < 1e-6 || entryPrice <= 0) continue;
+        positions.push({
+          ticker,
+          side: qty > 0 ? 'LONG' : 'SHORT',
+          shares: Number(Math.abs(qty).toFixed(4)),
+          entry_price: Number(entryPrice.toFixed(4)),
+          close_price: closePrice > 0 ? Number(closePrice.toFixed(4)) : null,
+        });
+      }
+      return {
+        format: 'IBKR Flex Query (Open Positions) CSV',
+        executions: [],
+        skippedNonStock,
+        openPosInfo: {
+          hasSection: true,
+          source: 'IBKR Flex Open Positions 報表（最準確）',
+          positions,
+        },
+      };
+    }
 
     if (idxSymbol === -1 || idxQty === -1 || idxPrice === -1) {
       throw new Error('未能識別 CSV 欄位（需要 Symbol、Quantity、Price / TradePrice）。請確認係 IBKR Activity Statement 或 Flex Query Trades CSV。');
@@ -597,12 +800,21 @@ window.TJ.IBKRParser = (function () {
     const trades = mergePositions
       ? mergeExecutionsToTrades(extracted.executions, accountId)
       : executionsToRawTrades(extracted.executions, accountId);
+
+    const openPosResult =
+      extracted.openPosInfo && extracted.openPosInfo.hasSection
+        ? extracted.openPosInfo
+        : deriveOpenPositionsFromExecutions(extracted.executions);
+
     return {
       format: extracted.format,
       mode: mergePositions ? 'merged' : 'raw',
       rawExecutionsCount: extracted.executions.length,
       skippedNonStock: extracted.skippedNonStock,
       trades,
+      openPositions: openPosResult.positions,
+      openPositionsSource: openPosResult.source,
+      hasOpenPositionsSection: openPosResult.hasSection,
     };
   }
 
