@@ -440,6 +440,7 @@ window.TJ.PositionManager = (function () {
             <div class="card-title">📊 持倉監控表（${positions.length} 隻持倉 · 總曝險 ${fmtHKD(floorStats.totalGrossExposureHkd)} / 佔基數 ${exposurePctOfBase.toFixed(1)}%）</div>
             <div class="card-subtitle">已鎖定利潤：<span class="pos mono">${fmtHKD(floorStats.totalLockedProfitHkd, true)}</span> · 未平倉風險：<span class="neg mono">${fmtHKD(floorStats.totalOpenRiskHkd)}</span> · 淨鎖定盈虧：<strong class="mono ${floorStats.totalLockedPnlHkd >= 0 ? 'pos' : 'neg'}">${fmtHKD(floorStats.totalLockedPnlHkd, true)}</strong></div>
           </div>
+          <button class="btn btn-accent btn-sm" id="btnImportIBToPositions">📥 匯入 IB CSV 自動同步持倉</button>
         </div>
 
         <!-- Quick Add Open Position Form -->
@@ -495,14 +496,19 @@ window.TJ.PositionManager = (function () {
                         const valUsd = (parseFloat(p.shares) || 0) * (parseFloat(p.entry_price) || 0);
                         const pctBase = base > 0 ? ((valUsd * fx) / base) * 100 : 0;
                         const isFree = lp >= 0;
+                        const needsConfirm = Boolean(p.stop_needs_confirm);
                         return `
                           <tr>
-                            <td class="ticker-cell">${esc(p.ticker)}</td>
+                            <td class="ticker-cell">
+                              ${esc(p.ticker)}
+                              ${p.source === 'IBKR CSV' ? `<span class="badge badge-cyan" style="font-size:10px;padding:1px 5px;margin-left:4px;">IB</span>` : ''}
+                            </td>
                             <td><span class="badge ${p.side === 'LONG' ? 'badge-green' : 'badge-red'}">${p.side === 'LONG' ? '做多 LONG' : '做空 SHORT'}</span></td>
                             <td class="mono">${p.shares}</td>
                             <td class="mono">$${p.entry_price}</td>
                             <td>
-                              <input type="number" step="any" class="input mono op-stop-edit" data-pos-id="${esc(p.id)}" value="${esc(p.current_stop)}" style="max-width:120px;padding:4px 8px;border-color:${isFree ? 'rgba(16,185,129,0.5)' : 'var(--border)'};" />
+                              <input type="number" step="any" class="input mono op-stop-edit" data-pos-id="${esc(p.id)}" value="${esc(p.current_stop)}" style="max-width:120px;padding:4px 8px;border-color:${needsConfirm ? 'var(--amber)' : isFree ? 'rgba(16,185,129,0.5)' : 'var(--border)'};" />
+                              ${needsConfirm ? `<div style="font-size:10.5px;color:var(--amber);margin-top:2px;">預設 -2.5%，請改為 IB 實際止損</div>` : ''}
                             </td>
                             <td class="mono" style="font-size:12.5px;">
                               <div>${fmtUSD(valUsd)}</div>
@@ -510,7 +516,11 @@ window.TJ.PositionManager = (function () {
                             </td>
                             <td class="mono ${lp >= 0 ? 'pos' : 'neg'}" style="font-weight:700;">${fmtHKD(lp, true)}</td>
                             <td>
-                              <span class="badge ${isFree ? 'badge-green' : 'badge-amber'}">${isFree ? '🛡️ 已保本 / 鎖利' : '⚠️ 尚有風險'}</span>
+                              ${
+                                needsConfirm
+                                  ? `<span class="badge badge-amber">✏️ 待填實際止損</span>`
+                                  : `<span class="badge ${isFree ? 'badge-green' : 'badge-amber'}">${isFree ? '🛡️ 已保本 / 鎖利' : '⚠️ 尚有風險'}</span>`
+                              }
                             </td>
                             <td style="text-align:right;">
                               <button class="btn btn-danger btn-xs" data-del-pos="${esc(p.id)}">平倉移除</button>
@@ -834,6 +844,13 @@ window.TJ.PositionManager = (function () {
       rerender();
     };
 
+    const btnImportIBPos = document.getElementById('btnImportIBToPositions');
+    if (btnImportIBPos) {
+      btnImportIBPos.onclick = () => {
+        window.TJ.Modals.openIBKRImportModal(() => rerender());
+      };
+    }
+
     document.querySelectorAll('.op-stop-edit').forEach((inp) => {
       inp.onchange = () => {
         const pid = inp.getAttribute('data-pos-id');
@@ -841,7 +858,10 @@ window.TJ.PositionManager = (function () {
         if (!Number.isFinite(nextStop) || nextStop <= 0) return;
         window.TJ.Store.update((s) => {
           const pos = s.positionManager.open_positions.find((x) => x.id === pid);
-          if (pos) pos.current_stop = nextStop;
+          if (pos) {
+            pos.current_stop = nextStop;
+            pos.stop_needs_confirm = false;
+          }
         });
         window.TJ.Modals.toast('已更新止損價並重新計算保底淨值與可用緩衝！');
         rerender();
@@ -924,6 +944,101 @@ window.TJ.PositionManager = (function () {
     };
   }
 
+  /* ------------------------------------------------------------------------
+     IBKR CSV → OPEN POSITIONS AUTO-SYNC
+     - Existing ticker+side: updates shares & entry_price, PRESERVES user's current_stop
+     - New ticker+side: reuses Open trade's initialStopLoss if present, else conservative -2.5% default
+     - removeClosed=true: removes old positions no longer in IB Open Positions
+     ------------------------------------------------------------------------ */
+  function syncOpenPositionsFromIBKR(incomingPositions, options = {}) {
+    const removeClosed = Boolean(options.removeClosed);
+    const list = Array.isArray(incomingPositions) ? incomingPositions : [];
+    let added = 0;
+    let updated = 0;
+    let removed = 0;
+    let total = 0;
+
+    window.TJ.Store.update((s) => {
+      if (!s.positionManager) {
+        s.positionManager = getPM();
+      }
+      const existing = s.positionManager.open_positions || [];
+      const existingMap = new Map();
+      for (const p of existing) {
+        const key = `${String(p.ticker || '').toUpperCase().trim()}|${p.side === 'SHORT' ? 'SHORT' : 'LONG'}`;
+        existingMap.set(key, p);
+      }
+
+      const incomingKeys = new Set();
+      const nextList = [];
+
+      for (const inc of list) {
+        const ticker = String(inc.ticker || '').toUpperCase().trim();
+        const side = inc.side === 'SHORT' ? 'SHORT' : 'LONG';
+        const shares = Number((parseFloat(inc.shares) || 0).toFixed(4));
+        const entryPrice = Number((parseFloat(inc.entry_price) || 0).toFixed(4));
+        if (!ticker || shares <= 0 || entryPrice <= 0) continue;
+
+        const key = `${ticker}|${side}`;
+        incomingKeys.add(key);
+
+        if (existingMap.has(key)) {
+          const prev = existingMap.get(key);
+          nextList.push({
+            ...prev,
+            ticker,
+            side,
+            shares,
+            entry_price: entryPrice,
+            source: 'IBKR CSV',
+          });
+          updated++;
+        } else {
+          // Check if an Open trade in s.trades already has initialStopLoss
+          const matchedTrade = (s.trades || []).find(
+            (t) =>
+              t.status === 'Open' &&
+              String(t.symbol || '').toUpperCase() === ticker &&
+              (t.side === 'Short' ? 'SHORT' : 'LONG') === side &&
+              Number(t.initialStopLoss) > 0
+          );
+          const hasTradeStop = Boolean(matchedTrade);
+          const defaultStop = hasTradeStop
+            ? Number(matchedTrade.initialStopLoss)
+            : Number((entryPrice * (side === 'LONG' ? 0.975 : 1.025)).toFixed(2));
+
+          nextList.push({
+            id: 'pos_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 5),
+            ticker,
+            side,
+            shares,
+            entry_price: entryPrice,
+            current_stop: defaultStop,
+            stop_needs_confirm: !hasTradeStop,
+            source: 'IBKR CSV',
+          });
+          added++;
+        }
+      }
+
+      // Keep or remove old positions not in incoming list
+      for (const [key, prev] of existingMap.entries()) {
+        if (!incomingKeys.has(key)) {
+          if (removeClosed) {
+            removed++;
+          } else {
+            nextList.push(prev);
+          }
+        }
+      }
+
+      s.positionManager.open_positions = nextList;
+      total = nextList.length;
+    });
+
+    return { added, updated, removed, total };
+  }
+
   return {
     calcLockedPnlHkd,
     calcFloorAndBuffer,
@@ -932,6 +1047,7 @@ window.TJ.PositionManager = (function () {
     stepConsecLosses,
     applyClosedTradeToConsecLosses,
     recalcConsecLossesFromHistory,
+    syncOpenPositionsFromIBKR,
     render,
   };
 })();
