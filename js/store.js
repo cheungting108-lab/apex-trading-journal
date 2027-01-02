@@ -336,6 +336,18 @@ window.TJ.Store = (function () {
         { id: 'g_3', title: '交易覆盤紀律', metric: 'reviewedPct', target: 100, unit: '%' },
         { id: 'g_4', title: '勝率穩定度', metric: 'winRate', target: 50, unit: '%' },
       ],
+      positionManager: {
+        account_config: {
+          peak_equity: 270000,
+          realized_equity: 270000,
+          weekly_base: 229500,
+          weekly_base_locked_at: today,
+          discount_rate: 0.85,
+          fx_rate: 7.78,
+          consec_losses: 0,
+        },
+        open_positions: [],
+      },
       routine: {
         date: today,
         steps: [
@@ -633,6 +645,20 @@ window.TJ.Store = (function () {
       }
       if (trimRuleMigrated) {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+      }
+
+      // Ensure positionManager (account_config + open_positions) exists for existing users
+      if (!merged.positionManager || typeof merged.positionManager !== 'object') {
+        merged.positionManager = defaults.positionManager;
+      } else {
+        merged.positionManager.account_config = Object.assign(
+          {},
+          defaults.positionManager.account_config,
+          merged.positionManager.account_config || {}
+        );
+        if (!Array.isArray(merged.positionManager.open_positions)) {
+          merged.positionManager.open_positions = [];
+        }
       }
 
       return merged;
