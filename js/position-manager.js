@@ -570,6 +570,11 @@ window.TJ.PositionManager = (function () {
             </div>
           </div>
 
+          <!-- Live 0.5% / 0.3% / 0.25% Risk Reference Table -->
+          <div id="cfgRiskTiersBox" class="mb-16">
+            ${renderCfgRiskTiers(cfg.weekly_base, cfg.fx_rate, defense.scale)}
+          </div>
+
           <div class="flex-between">
             <div class="flex-row">
               <button class="btn btn-primary btn-sm" id="btnSaveCfg">儲存風控設定</button>
@@ -610,6 +615,51 @@ window.TJ.PositionManager = (function () {
     `;
 
     bindEvents(main, cfg, positions, floorStats, defense);
+  }
+
+  function renderCfgRiskTiers(weeklyBase, fxRate, scale) {
+    const base = parseFloat(weeklyBase) || 0;
+    const fx = parseFloat(fxRate) || 7.78;
+    const sc = typeof scale === 'number' ? scale : 1.0;
+
+    const tiers = [
+      { pct: 0.5, label: '🟢 0.50%（綠燈進攻）', color: 'var(--green)' },
+      { pct: 0.3, label: '🟡 0.30%（標準／黃燈）', color: 'var(--amber)' },
+      { pct: 0.25, label: '🔴 0.25%（紅燈防禦）', color: '#f87171' },
+    ];
+
+    const cap25Hkd = base * 0.25;
+    const cap25Usd = fx > 0 ? cap25Hkd / fx : 0;
+
+    return `
+      <div style="background:var(--bg-surface-2);border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:12px 14px;">
+        <div class="flex-between" style="margin-bottom:10px;">
+          <span style="font-size:12px;font-weight:700;color:var(--text-primary);">💵 單筆風險速算（按本週計倉基數 ${fmtHKD(base)} ÷ ${fx}）</span>
+          <span class="mono text-muted" style="font-size:11.5px;">25% 單股上限：${fmtHKD(cap25Hkd)}（${fmtUSD(cap25Usd)}）</span>
+        </div>
+        <div class="grid-3" style="gap:10px;">
+          ${tiers
+            .map((t) => {
+              const hkd = base * (t.pct / 100);
+              const usd = fx > 0 ? hkd / fx : 0;
+              const scaledUsd = usd * sc;
+              return `
+                <div style="background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:var(--radius-sm);padding:10px 12px;">
+                  <div style="font-size:11.5px;font-weight:600;color:${t.color};margin-bottom:4px;">${t.label}</div>
+                  <div class="mono" style="font-size:15px;font-weight:700;">${fmtUSD(usd)}</div>
+                  <div class="mono text-muted" style="font-size:11.5px;">${fmtHKD(hkd)}</div>
+                  ${
+                    sc < 1
+                      ? `<div class="mono" style="font-size:11px;color:var(--amber);margin-top:3px;">縮倉後 (${sc.toFixed(2)}×)：${fmtUSD(scaledUsd)}</div>`
+                      : ''
+                  }
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      </div>
+    `;
   }
 
   function renderSizerOutput(sizing, defense, cfg) {
@@ -817,6 +867,18 @@ window.TJ.PositionManager = (function () {
       weekly_base: parseFloat(document.getElementById('cfgBase').value) || 0,
       fx_rate: parseFloat(document.getElementById('cfgFx').value) || 7.78,
       consec_losses: Math.max(0, parseInt(document.getElementById('cfgConsec').value, 10) || 0),
+    });
+
+    const updateCfgTiersLive = () => {
+      const vals = readCfgInputs();
+      const box = document.getElementById('cfgRiskTiersBox');
+      if (box) {
+        box.innerHTML = renderCfgRiskTiers(vals.weekly_base, vals.fx_rate, defense.scale);
+      }
+    };
+    ['cfgBase', 'cfgFx'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener('input', updateCfgTiersLive);
     });
 
     document.getElementById('btnSaveCfg').onclick = () => {
