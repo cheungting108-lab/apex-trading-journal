@@ -81,6 +81,9 @@ window.TJ.App = (function () {
       case 'dashboard':
         renderDashboard(main);
         break;
+      case 'sizing':
+        if (window.TJ.PositionManager) window.TJ.PositionManager.render(main);
+        break;
       case 'tradelog':
         renderTradeLog(main);
         break;
